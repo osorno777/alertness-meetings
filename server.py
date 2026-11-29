@@ -119,6 +119,7 @@ SESSION_SECRET: bytes = (
 
 
 HOST_GENERATION = 0  # +1 on every password change: host sockets opened before it lose host rights
+_HOST_SOCKETS: set = set()  # sockets opened with a host cookie (closed when the password changes)
 
 
 def _session_msg(exp_ts: int) -> bytes:
@@ -352,7 +353,11 @@ async def handle_auth_change_password(request: web.Request) -> web.Response:
     ADMIN_PASSWORD = new_pw
     ADMIN_PASSWORD_SOURCE = ".admin_secret (updated)"
     SESSION_SECRET = secrets.token_bytes(32)  # every old session cookie stops working; the caller gets a new one below
-    HOST_GENERATION += 1  # open host WebSockets from before the change lose host rights
+    HOST_GENERATION += 1  # open host WebSockets from before the change lose host rights ...
+    for hws in list(_HOST_SOCKETS):  # ... and are closed; the real host reconnects with the new cookie
+        t = asyncio.get_running_loop().create_task(hws.close(code=4401, message=b"host password changed"))
+        _CLOSE_TASKS.add(t); t.add_done_callback(_CLOSE_TASKS.discard)
+    _HOST_SOCKETS.clear()
     _LOGIN_FAILS.pop(key, None)
     exp = int(now) + SESSION_TTL_SEC
     resp = web.json_response({"ok": True, "persistedTo": ".admin_secret", "expiresAt": exp * 1000})
@@ -536,10 +541,17 @@ def load_db() -> dict[str, Any]:
             if isinstance(d, dict):
                 d.setdefault("schedules", list(DEFAULT_SCHEDULES))
                 d.setdefault("recordings", [])
+                if int(d.get("defaults_version") or 0) < 2:
+                    # 29 Nov 2026: Discipulado split into Friday + Saturday; BH times follow ministerio.php
+                    d["schedules"] = [s for s in d["schedules"] if s.get("id") != "bh-discipulado"]
+                    have = {s.get("id") for s in d["schedules"]}
+                    d["schedules"] += [dict(s) for s in DEFAULT_SCHEDULES if s["brand"] == "bh" and s["id"] not in have]
+                    d["defaults_version"] = 2
+                    save_db(d)
                 return d
         except Exception:
             pass
-    d = {"schedules": list(DEFAULT_SCHEDULES), "recordings": []}
+    d = {"schedules": list(DEFAULT_SCHEDULES), "recordings": [], "defaults_version": 2}
     save_db(d)
     return d
 
@@ -1657,6 +1669,8 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
     ws = web.WebSocketResponse(heartbeat=25.0, max_msg_size=256 * 1024)
     await ws.prepare(request)
     _WS_OPEN[ip] += 1
+    if ws_authed_host_at_connect:
+        _HOST_SOCKETS.add(ws)
     peer_id = secrets.token_hex(6)
     current_room: Room | None = None
     bucket = _Bucket(WS_RATE_PER_SEC, WS_RATE_BURST)
@@ -1763,8 +1777,9 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     vbg=str(data.get("vbg") or "none")[:32],
                 )
                 current_room = room
-                chat_bucket = _shared_bucket(("chat", ip, room.code), CHAT_RATE_PER_SEC, CHAT_RATE_BURST)
-                media_bucket = _shared_bucket(("media", ip, room.code), MEDIA_NOTE_PER_SEC, MEDIA_NOTE_BURST)
+                # Text chat and reactions stay per socket (a whole congregation can share one church Wi-Fi address);
+                # only the heavy voice/video notes share one allowance per address and room, sized for a few people.
+                media_bucket = _shared_bucket(("media", ip, room.code), MEDIA_NOTE_PER_SEC * 4, MEDIA_NOTE_BURST * 4)
                 # Waiting room holds guests even when no host is online yet (they are admitted when one arrives).
                 if not is_host and room.waiting_room:
                     room.waiting[peer_id] = peer
@@ -2111,9 +2126,9 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
 
             elif mtype == "host_mute_all" and current_room.is_moderator(peer_id):
                 by = current_room.peers[peer_id].name
-                for pid, p in list(current_room.peers.items()):
-                    if pid != peer_id and not current_room.is_moderator(pid):
-                        await send_json(p.ws, {"type": "force_mute", "by": by})
+                await asyncio.gather(*[send_json(p.ws, {"type": "force_mute", "by": by})
+                                       for pid, p in list(current_room.peers.items())
+                                       if pid != peer_id and not current_room.is_moderator(pid)], return_exceptions=True)
 
             elif mtype == "host_mute" and current_room.is_moderator(peer_id):
                 target = current_room.peers.get(str(data.get("peerId") or ""))
@@ -2333,6 +2348,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
             elif mtype == "leave":
                 break
     finally:
+        _HOST_SOCKETS.discard(ws)
         _WS_OPEN[ip] -= 1
         if _WS_OPEN[ip] <= 0:
             _WS_OPEN.pop(ip, None)
@@ -2353,6 +2369,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 if current_room.spotlight_id == peer_id:
                     current_room.spotlight_id = None
                 if not current_room.peers and not current_room.waiting:
+                    current_room.empty_since = time.time()
                     # Drop in-memory chat and whiteboard immediately when the room empties
                     current_room.chat.clear()
                     current_room.wb_strokes.clear()

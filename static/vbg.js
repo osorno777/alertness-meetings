@@ -102,6 +102,7 @@ window.VirtualBgEngine = (() => {
   // light) becomes partly transparent and the background shows through ("ghost", John 29 Nov). Harden it at the
   // mask's own small size (cheap): below LO -> background, above HI -> solid person, a short smooth ramp between.
   const MASK_LO = 0.30, MASK_HI = 0.60;
+  let maskChannel = null;  // 3 = alpha, 0 = red; chosen from the first informative mask
   let hardCanvas = null, hardCtx = null;
 
   function hardenedMask(mask) {
@@ -115,9 +116,17 @@ window.VirtualBgEngine = (() => {
     hardCtx.drawImage(mask, 0, 0, mw, mh);
     const img = hardCtx.getImageData(0, 0, mw, mh);
     const d = img.data;
-    // Confidence lives in alpha; some builds put it in red with alpha 255 -> use whichever channel varies.
-    let alphaVaries = false;
-    for (let i = 3; i < d.length; i += 4 * 97) { if (d[i] !== 255) { alphaVaries = true; break; } }
+    // Confidence lives in alpha; some builds put it in red with alpha 255. Decide ONCE (alpha unless alpha is flat
+    // and red varies) and keep it, so the choice cannot flip from frame to frame.
+    if (maskChannel === null) {
+      let alphaFlat = true, redVaries = false;
+      for (let i = 0; i < d.length; i += 4 * 61) {
+        if (d[i + 3] !== d[3]) alphaFlat = false;
+        if (d[i] !== d[0]) redVaries = true;
+      }
+      if (!alphaFlat) maskChannel = 3; else if (redVaries) maskChannel = 0;
+    }
+    const alphaVaries = maskChannel !== 0;
     const lo = MASK_LO * 255, span = (MASK_HI - MASK_LO) * 255;
     for (let i = 0; i < d.length; i += 4) {
       const c = alphaVaries ? d[i + 3] : d[i];
@@ -134,10 +143,13 @@ window.VirtualBgEngine = (() => {
   // out with the most recent hardened mask. The model updates the mask in the background as fast as it can; the
   // video no longer waits for it. The mask is solid inside (no see-through ghost); only the outline is soft.
   let lastMask = null;
+  let lastMaskAt = 0;
+  let segSentAt = 0;
 
   function onSegResults(results) {
     if (mode === "none") return;
     lastMask = hardenedMask(results.segmentationMask);
+    lastMaskAt = performance.now();
   }
 
   function renderFrame() {
@@ -189,11 +201,15 @@ window.VirtualBgEngine = (() => {
 
   function tick() {
     if (mode === "none" || !srcVideo || srcVideo.readyState < 2) return;
-    // 1. draw now, at camera speed (fallback oval until the model has produced its first mask)
+    const now = performance.now();
+    if (lastMask && now - lastMaskAt > 1500) lastMask = null;      // model stalled or failing: back to the oval
+    if (segBusy && now - segSentAt > 3000) segBusy = false;         // a request that never settled
+    // 1. draw now, at camera speed (fallback oval until the model has produced a recent mask)
     if (lastMask) renderFrame(); else fallbackFrame();
     // 2. ask the model for a fresh mask in the background, never more than one request at a time
     if (segReady && seg && !segBusy) {
       segBusy = true;
+      segSentAt = now;
       Promise.resolve().then(() => seg.send({ image: srcVideo })).catch(() => {}).finally(() => { segBusy = false; });
     }
   }
@@ -220,6 +236,7 @@ window.VirtualBgEngine = (() => {
       bgImg = null;
     }
     lastMask = null;  // a new camera or background starts clean
+    maskChannel = null;
     if (!srcVideo) {
       srcVideo = document.createElement("video");
       srcVideo.muted = true;

@@ -109,12 +109,13 @@ async def run() -> None:
 
                 # ---- B2 ----------------------------------------------------------------------------------------
                 codes = []
-                for i in range(3):
+                # one shared allowance per (address, room): burst 8 (a few people on one Wi-Fi), then 1 per 5 s
+                for i in range(9):
                     await g.send_json({"type": "chat", "text": f"nota {i}", "media": {"kind": "audio", "dataUrl": NOTE}})
                 got = await drain(g, 0.6)
                 notes = [m for m in got if m.get("type") == "chat" and m["message"].get("media")]
                 blocked = [m for m in got if m.get("type") == "chat_blocked" and m.get("reason") == "media_rate_limited"]
-                assert len(notes) == 2 and len(blocked) == 1, got
+                assert len(notes) == 8 and len(blocked) == 1, (len(notes), len(blocked))
                 await g2.send_json({"type": "join", "room": code, "name": "Nuevo"})
                 j = await recv_until(g2, "joined")
                 assert all("media" not in m for m in j["chat"]) and any(m.get("mediaKind") == "audio" for m in j["chat"]), j["chat"]
@@ -128,7 +129,7 @@ async def run() -> None:
                 t0 = time.monotonic(); await server.send_json(Stuck(), {"type": "x"}); dt = time.monotonic() - t0
                 server.SEND_TIMEOUT_SEC = old_t
                 assert dt < 1.5, dt
-                print("[PASS] B2 notes: 1 per 20 s (burst 2), joiners get no clip bytes, a stuck peer times out instead of stalling"); n += 1
+                print("[PASS] B2 notes: shared per address+room (burst 8), joiners get no clip bytes, a stuck peer times out instead of stalling"); n += 1
 
                 # ---- SF6 consent + primary-host guard -----------------------------------------------------------
                 await h.send_json({"type": "host_unmute", "peerId": gid})

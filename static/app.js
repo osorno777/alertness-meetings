@@ -89,7 +89,7 @@
       show_pw: "Mostrar contraseña",
       int_channels_sub: "Pega una sola vez la clave de transmisión (Stream Key) de cada canal. BH marca por defecto BH YouTube + BH iVoox + Disco Local; Alertness marca Alertness Books Facebook.",
       chg_pw_sub: "Cambia la contraseña de anfitrión en vivo (se aplica al instante; también usable desde adminBH.php y alertnessai.com).",
-      cur_pw_lbl: "Contraseña Actual", new_pw_lbl: "Nueva Contraseña (mín. 8 caracteres)", btn_change_pw: "Cambiar Contraseña",
+      cur_pw_lbl: "Contraseña Actual", new_pw_lbl: "Nueva Contraseña (mín. 12 caracteres)", btn_change_pw: "Cambiar Contraseña",
       live_extra_sites: "✍️ Ingresar a mano hasta 3 destinos más (YouTube, Facebook, iVoox o RTMP)",
       stop_share_mod: "Detener Pantalla", wb_clear_mine: "Borrar Mío", wb_clear_all: "Borrar Todo",
       wb_save_png: "Guardar PNG", wb_close: "Cerrar", wb_readonly: "Solo lectura — Anfitrión y Coanfitriones pueden dibujar",
@@ -559,8 +559,8 @@
     const cur = $("inpCurHostPw").value;
     const nw = $("inpNewHostPw").value.trim();
     const msg = $("chgPwMsg");
-    if (nw.length < 8) {
-      msg.textContent = state.brand === "bh" ? "Mínimo 8 caracteres." : "Minimum 8 characters.";
+    if (nw.length < 12) {
+      msg.textContent = state.brand === "bh" ? "Mínimo 12 caracteres." : "Minimum 12 characters.";
       return;
     }
     const r = await fetch("/api/auth/change-password", {

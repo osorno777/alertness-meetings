@@ -62,6 +62,17 @@ async def run() -> None:
         server.ADMIN_SECRET_FILE = tmp / ".admin_secret"
         server.ADMIN_PASSWORD_SOURCE = ".admin_secret"
         server.ROOMS.clear()
+        # one-shot schedule migration: an existing DB with the old combined Discipulado gets Fri + Sat, once
+        import json as _json
+        server.DB_FILE.write_text(_json.dumps({"schedules": [
+            {"id": "bh-discipulado", "brand": "bh", "days": [5, 6], "time": "21:00", "recurrence": "weekly"},
+            {"id": "mine", "brand": "bh", "days": [3], "time": "20:00", "recurrence": "weekly"}], "recordings": []}), encoding="utf-8")
+        ids = [s["id"] for s in server.load_db()["schedules"]]
+        assert "bh-discipulado" not in ids and {"bh-discipulado-viernes", "bh-discipulado-sabado", "bh-escuela-dominical", "mine"} <= set(ids), ids
+        d = server.load_db(); d["schedules"] = [s for s in d["schedules"] if s["id"] != "bh-escuela-dominical"]; server.save_db(d)
+        assert "bh-escuela-dominical" not in [s["id"] for s in server.load_db()["schedules"]], "migration must not resurrect a deletion"
+        server.DB_FILE.unlink()
+        print("[PASS] schedule migration: old Discipulado -> Fri + Sat once; a later deletion stays deleted"); n += 1
         runner = web.AppRunner(server.create_app()); await runner.setup()
         site = web.TCPSite(runner, "127.0.0.1", 0); await site.start()
         port = site._server.sockets[0].getsockname()[1]
@@ -79,14 +90,22 @@ async def run() -> None:
                 assert (await recv_until(old_host_ws, "joined"))["isHost"] is True
                 r = await host.post(f"{base}/api/auth/change-password", json={"currentPassword": PW, "newPassword": "a-much-longer-new-pw-2027"})
                 assert r.status == 200
-                await old_host_ws.send_json({"type": "host_settings", "brand": "ab"})
-                await asyncio.sleep(0.2)
-                assert server.ROOMS["otra-sala"].brand == "bh" or server.ROOMS["otra-sala"].brand != "ab", "old host socket kept host rights"
+                # every host socket opened before the change is CLOSED (4401), so a stolen session cannot keep a meeting
+                closed = await asyncio.wait_for(old_host_ws.receive(), timeout=3)
+                while closed.type == aiohttp.WSMsgType.TEXT:
+                    closed = await asyncio.wait_for(old_host_ws.receive(), timeout=3)
+                assert closed.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSING), closed
+                assert old_host_ws.close_code == 4401 or closed.data == 4401, (old_host_ws.close_code, closed.data)
                 async with host2.ws_connect(f"{wsb}/ws") as w3:
                     await w3.send_json({"type": "join", "room": "sala-nueva", "name": "X"})
                     assert (await w3.receive_json()).get("code") == "room_not_found", "old cookie still creates rooms"
                 assert (await host.post(f"{base}/api/auth/change-password", json={"currentPassword": "a-much-longer-new-pw-2027", "newPassword": "short-pw-1"})).status == 400
-                print("[PASS] password change: older host sockets lose host rights, older cookies die, minimum 12 characters"); n += 1
+                print("[PASS] password change: older host sockets are closed (4401), older cookies die, minimum 12 characters"); n += 1
+
+                # the real host reconnects (its new cookie) and takes the room back with the room's host token
+                h = await host.ws_connect(f"{wsb}/ws")
+                await h.send_json({"type": "join", "room": code, "name": "Pastor", "hostToken": rc["hostToken"]})
+                assert (await recv_until(h, "joined"))["isHost"] is True
 
                 # presenter token dies when the presenter leaves, even if the room is then empty
                 async with anon.ws_connect(f"{wsb}/ws") as g:
@@ -114,15 +133,34 @@ async def run() -> None:
                     assert not [x for x in await drain(h, 0.5) if x.get("type") == "force_mute"]
                     print("[PASS] mute-all from a co-host mutes members, never the primary host"); n += 1
 
-                    # one note bucket per (address, room): a second socket from the same address shares it
-                    await m.send_json({"type": "chat", "text": "1", "media": {"kind": "audio", "dataUrl": NOTE}})
-                    await m.send_json({"type": "chat", "text": "2", "media": {"kind": "audio", "dataUrl": NOTE}})
+                    # voice/video notes: one shared allowance per (address, room), sized for a few people (burst 8)
+                    for i in range(8):
+                        await m.send_json({"type": "chat", "text": str(i), "media": {"kind": "audio", "dataUrl": NOTE}})
+                    await drain(m, 0.4)
                     async with anon.ws_connect(f"{wsb}/ws") as m2:
                         await m2.send_json({"type": "join", "room": code, "name": "Miembro2"})
                         await recv_until(m2, "joined")
-                        await m2.send_json({"type": "chat", "text": "3", "media": {"kind": "audio", "dataUrl": NOTE}})
+                        await m2.send_json({"type": "chat", "text": "9", "media": {"kind": "audio", "dataUrl": NOTE}})
                         assert (await recv_until(m2, "chat_blocked"))["reason"] == "media_rate_limited"
-                    print("[PASS] voice/video-note allowance is shared per address and room, not per socket"); n += 1
+                    print("[PASS] voice/video-note allowance shared per address and room (30 sockets do not multiply it)"); n += 1
+
+                # church Wi-Fi: 14 people behind ONE address can all react at once (text/reactions stay per socket)
+                socks = []
+                try:
+                    for i in range(14):
+                        s_ = await anon.ws_connect(f"{wsb}/ws"); socks.append(s_)
+                        await s_.send_json({"type": "join", "room": code, "name": f"Hermano {i}"})
+                        await recv_until(s_, "joined")
+                    for s_ in socks:
+                        await s_.send_json({"type": "reaction", "emoji": "🙏"})
+                    blocked = 0
+                    for s_ in socks:
+                        blocked += sum(1 for x in await drain(s_, 0.3) if x.get("type") == "chat_blocked")
+                    assert blocked == 0, blocked
+                finally:
+                    for s_ in socks:
+                        await s_.close()
+                print("[PASS] 14 people on one church Wi-Fi address can all react (no shared text/reaction bucket)"); n += 1
 
                 # whiteboard total points bounded
                 await h.send_json({"type": "wb_open"})
