@@ -7,7 +7,7 @@ window.VirtualBgEngine = (() => {
     { id: "none", label_es: "Ninguno", label_en: "None", kind: "none" },
     { id: "blur-soft", label_es: "Desenfoque Suave", label_en: "Soft Blur", kind: "blur", px: 8 },
     { id: "blur-strong", label_es: "Desenfoque Fuerte", label_en: "Strong Blur", kind: "blur", px: 18 },
-    { id: "sanctuary", label_es: "Santuario BH", label_en: "BH Sanctuary", kind: "image", src: "/static/bg-sanctuary.jpg" },
+    { id: "sanctuary", label_es: "Bautistas Históricos", label_en: "Bautistas Históricos", kind: "image", src: "/static/bg-sanctuary.jpg" },
     { id: "study", label_es: "Estudio Alertness", label_en: "Alertness Study", kind: "image", src: "/static/bg-study.jpg" },
     { id: "navy", label_es: "Azul Marino", label_en: "Deep Navy", kind: "color", color: "#0d1f36" },
     { id: "custom", label_es: "Imagen Propia", label_en: "Custom Image", kind: "custom" },
@@ -20,8 +20,9 @@ window.VirtualBgEngine = (() => {
   let ctx = null;
   let maskCanvas = null;
   let maskCtx = null;
+  let bgCache = null;
   let bgImg = null;
-  let rafId = null;
+  let timerId = null;
   let outStream = null;
   let seg = null;
   let segBusy = false;
@@ -63,6 +64,20 @@ window.VirtualBgEngine = (() => {
     document.head.appendChild(script);
   }
 
+  function rebuildBgCache(w, h) {
+    if (!bgImg) { bgCache = null; return; }
+    bgCache = document.createElement("canvas");
+    bgCache.width = w;
+    bgCache.height = h;
+    const bc = bgCache.getContext("2d");
+    const ir = bgImg.width / Math.max(1, bgImg.height);
+    const cr = w / h;
+    let dw = w, dh = h, dx = 0, dy = 0;
+    if (ir > cr) { dw = h * ir; dx = (w - dw) / 2; }
+    else { dh = w / ir; dy = (h - dh) / 2; }
+    bc.drawImage(bgImg, dx, dy, dw, dh);
+  }
+
   function drawBackground(c, w, h, preset) {
     if (preset.kind === "blur") {
       c.save();
@@ -72,14 +87,8 @@ window.VirtualBgEngine = (() => {
     } else if (preset.kind === "color") {
       c.fillStyle = preset.color || "#0d1f36";
       c.fillRect(0, 0, w, h);
-    } else if (bgImg) {
-      // Cover-fit image
-      const ir = bgImg.width / Math.max(1, bgImg.height);
-      const cr = w / h;
-      let dw = w, dh = h, dx = 0, dy = 0;
-      if (ir > cr) { dw = h * ir; dx = (w - dw) / 2; }
-      else { dh = w / ir; dy = (h - dh) / 2; }
-      c.drawImage(bgImg, dx, dy, dw, dh);
+    } else if (bgCache) {
+      c.drawImage(bgCache, 0, 0);
     } else {
       c.fillStyle = "#0e223a";
       c.fillRect(0, 0, w, h);
@@ -131,7 +140,7 @@ window.VirtualBgEngine = (() => {
     }
   }
 
-  async function pump() {
+  async function tick() {
     if (mode === "none" || !srcVideo) return;
     if (srcVideo.readyState >= 2) {
       if (segReady && seg && !segBusy) {
@@ -142,11 +151,10 @@ window.VirtualBgEngine = (() => {
         fallbackFrame();
       }
     }
-    rafId = requestAnimationFrame(pump);
   }
 
   function stop() {
-    if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+    if (timerId) { clearInterval(timerId); timerId = null; }
     if (outStream) { outStream.getTracks().forEach((t) => t.stop()); outStream = null; }
     if (srcVideo) { srcVideo.srcObject = null; }
   }
@@ -172,8 +180,8 @@ window.VirtualBgEngine = (() => {
       srcVideo.playsInline = true;
     }
     const settings = rawStream.getVideoTracks()[0].getSettings();
-    const w = Math.min(960, settings.width || 640);
-    const h = Math.min(540, settings.height || 360);
+    const w = Math.min(640, settings.width || 640);
+    const h = Math.min(360, settings.height || 360);
     if (!canvas) {
       canvas = document.createElement("canvas");
       ctx = canvas.getContext("2d");
@@ -182,10 +190,12 @@ window.VirtualBgEngine = (() => {
     }
     canvas.width = maskCanvas.width = w;
     canvas.height = maskCanvas.height = h;
+    rebuildBgCache(w, h);
     srcVideo.srcObject = new MediaStream([rawStream.getVideoTracks()[0]]);
     try { await srcVideo.play(); } catch (_) {}
-    outStream = canvas.captureStream(25);
-    pump();
+    outStream = canvas.captureStream(20);
+    tick();
+    timerId = setInterval(tick, 50);
     return outStream.getVideoTracks()[0] || null;
   }
 

@@ -8,7 +8,7 @@
   <link id="manifestLink" rel="manifest" href="/manifest.webmanifest?brand=alertness" />
   <link id="iconLink" rel="icon" type="image/png" href="/static/icon-alertness-192.png" />
   <link id="appleIconLink" rel="apple-touch-icon" href="/static/icon-alertness-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261129d" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261129e" />
 </head>
 <body>
   <!-- ==================== WORKPLACE SHELL (HOME / SCHEDULE / RECORDINGS / STREAMING / DOWNLOAD) ==================== -->
@@ -428,8 +428,6 @@
             <button id="btnCopyTopInvite" class="code-pill" type="button" title="Copy Invite Link"></button>
             <span id="badgeLocked" class="status-pill warn hidden">🔒 Locked</span>
             <span id="badgeWaitingOn" class="status-pill info hidden">🛡️ Waiting Room</span>
-            <span id="badgeRec" class="status-pill danger hidden">● REC <span id="recTimer">00:00</span></span>
-            <span id="badgeLive" class="status-pill live hidden">● LIVE <span id="liveTargetsLabel"></span></span>
           </div>
           <div class="call-sub-row">
             <span id="callBrandLabel">Alertness Meetings</span>
@@ -442,12 +440,25 @@
         </div>
       </div>
 
+      <!-- Center Zoom-style Screen Share Pill (keeps 100% height below top video strip for the slide!) -->
+      <div id="topSharePill" class="top-share-pill hidden">
+        <span class="tsp-dot"></span>
+        <span id="screenShareBannerText">Viewing Shared Screen</span>
+        <button id="btnScreenFit" class="tsp-btn" type="button" title="Fit / Fill">⤢</button>
+        <button id="btnStopRemoteShare" class="tsp-btn tsp-stop mod-only hidden" type="button" title="Stop Share">✕</button>
+      </div>
+
       <div class="call-top-right">
+        <span class="shield-ok" title="DTLS-SRTP Encrypted">
+          <svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16"><path d="M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3Zm-1.1 13.5-3.4-3.4 1.4-1.4 2 2 4.6-4.6 1.4 1.4-6 6Z"/></svg>
+        </span>
+        <span id="badgeRec" class="status-pill danger hidden">● REC <span id="recTimer">00:00</span></span>
+        <span id="badgeLive" class="status-pill live hidden">📡 <span id="liveTargetsLabel">LIVE</span></span>
         <div class="view-toggle">
           <button id="btnViewGallery" class="vt-btn active" type="button" data-i18n="view_gallery">Gallery</button>
           <button id="btnViewSpeaker" class="vt-btn" type="button" data-i18n="view_speaker">Speaker</button>
         </div>
-        <button id="btnCallDownloadApp" class="btn btn-ghost btn-xs" type="button" title="Download App">📱 App</button>
+        <button id="btnCallDownloadApp" class="btn btn-ghost btn-xs" type="button" title="Download App">App</button>
         <button id="btnFullscreen" class="btn btn-ghost btn-xs" type="button" title="Fullscreen">⛶</button>
       </div>
     </header>
@@ -464,28 +475,43 @@
     <!-- Main Video Stage + Collapsible Side Drawer -->
     <div class="call-main">
       <div id="stageWrap" class="stage-wrap gallery-mode">
-        <!-- Zoom-style Top Scrolling Video Strip (Presenter + Participants) when Sharing / Whiteboard / Speaker View -->
+        <!-- Zoom-style Centered Top Scrolling Video Strip (Presenter + Participants) -->
         <div id="filmstripBar" class="filmstrip-bar">
           <button id="btnStripLeft" class="strip-nav hidden" type="button" title="Scroll Left">◀</button>
           <div id="videoGrid" class="video-grid"></div>
           <button id="btnStripRight" class="strip-nav hidden" type="button" title="Scroll Right">▶</button>
         </div>
 
+        <!-- Zoom-style draggable resize handle between top strip and shared slide/whiteboard -->
+        <div id="stripResizer" class="strip-resizer hidden" title="Drag to resize video strip"><span></span></div>
+
         <!-- Dedicated Main Stage underneath the Top Video Strip -->
         <div id="spotlightArea" class="spotlight-area hidden"></div>
 
-        <!-- Shared Screen Stage -->
-        <div id="screenShareStage" class="content-stage hidden">
-          <div class="content-banner">
-            <span class="share-pill" id="screenShareBannerText">🖥️ Viewing Shared Screen</span>
-            <div class="content-banner-actions">
-              <button id="btnScreenFit" class="btn btn-ghost btn-xs" type="button">Fit / Fill</button>
-              <button id="btnStopRemoteShare" class="btn btn-danger btn-xs mod-only hidden" type="button" data-i18n="stop_share_mod">Stop Share</button>
-            </div>
-          </div>
+        <!-- Shared Screen Stage (edge-to-edge matte black like Zoom BH.png + floating Annotate pen!) -->
+        <div id="screenShareStage" class="content-stage screen-stage hidden">
           <div class="screen-video-wrap">
             <video id="screenShareVideo" autoplay playsinline></video>
+            <canvas id="screenAnnotCanvas" class="screen-annot-canvas hidden"></canvas>
           </div>
+          <!-- Compact floating annotation bar when annotating on top of a shared slide -->
+          <div id="screenAnnotBar" class="screen-annot-bar hidden">
+            <button class="wb-tool active" data-wb-tool="pen" type="button" title="Pen">✏️</button>
+            <button class="wb-tool" data-wb-tool="highlighter" type="button" title="Highlighter">🖍️</button>
+            <button class="wb-tool" data-wb-tool="arrow" type="button" title="Arrow">➜</button>
+            <button class="wb-tool" data-wb-tool="text" type="button" title="Text">T</button>
+            <button class="wb-tool" data-wb-tool="laser" type="button" title="Laser Pointer">🔴</button>
+            <button class="wb-tool" data-wb-tool="eraser" type="button" title="Eraser">🧹</button>
+            <button class="wb-col active" data-wb-color="#fde047" style="background:#fde047;" type="button" title="Yellow"></button>
+            <button class="wb-col" data-wb-color="#ef4444" style="background:#ef4444;" type="button" title="Red"></button>
+            <button class="wb-col" data-wb-color="#22c55e" style="background:#22c55e;" type="button" title="Green"></button>
+            <button class="wb-col" data-wb-color="#ffffff" style="background:#ffffff;" type="button" title="White"></button>
+            <button id="btnAnnotClear" class="btn btn-ghost btn-xs" type="button" data-i18n="wb_clear_all">Clear</button>
+          </div>
+          <!-- Zoom-style bottom-left green-ring Annotate button -->
+          <button id="btnFloatAnnotate" class="float-annotate-btn" type="button" title="Annotate on screen">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          </button>
         </div>
 
         <!-- Collaborative Whiteboard Stage -->
@@ -584,12 +610,12 @@
       </aside>
     </div>
 
-    <!-- Zoom-Style Bottom Control Bar -->
+    <!-- Zoom Workplace Matte-Black Bottom Control Bar with Monochrome Vector SVG Icons -->
     <footer class="zoom-bar">
       <div class="zb-group">
         <div class="zb-split">
           <button id="btnMic" class="zbtn" type="button">
-            <span class="zico" id="icoMic">🎙️</span>
+            <span class="zico" id="icoMic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8"/></svg></span>
             <span class="zlbl" id="lblMic">Mute</span>
           </button>
           <button id="btnMicMenu" class="zcaret" type="button" title="Audio Settings">▴</button>
@@ -597,7 +623,7 @@
 
         <div class="zb-split">
           <button id="btnCam" class="zbtn" type="button">
-            <span class="zico" id="icoCam">📷</span>
+            <span class="zico" id="icoCam"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="6" width="14" height="12" rx="2.5"/><path d="m16 10 6-3v10l-6-3Z"/></svg></span>
             <span class="zlbl" id="lblCam">Stop Video</span>
           </button>
           <button id="btnCamMenu" class="zcaret" type="button" title="Video & Virtual Background">▴</button>
@@ -605,66 +631,69 @@
       </div>
 
       <div class="zb-group zb-center">
-        <button id="btnSecurity" class="zbtn mod-only hidden" type="button">
-          <span class="zico">🛡️</span>
-          <span class="zlbl" data-i18n="z_security">Security</span>
-        </button>
-
         <button id="btnPeople" class="zbtn" type="button">
-          <span class="zico">👥</span>
+          <span class="zico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="9" cy="7" r="3.5"/><path d="M2 20c0-3.5 3.1-6 7-6s7 2.5 7 6"/><circle cx="17.5" cy="8.5" r="2.5"/><path d="M16.5 14.5c2.8.4 5 2.4 5 5.5"/></svg></span>
           <span class="zlbl" data-i18n="z_people">Participants</span>
           <span id="badgePeople" class="zbadge">1</span>
         </button>
 
         <button id="btnChat" class="zbtn" type="button">
-          <span class="zico">💬</span>
+          <span class="zico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 11.5a8.5 8.5 0 0 1-12.3 7.6L3 21l1.9-5.3A8.5 8.5 0 1 1 21 11.5Z"/></svg></span>
           <span class="zlbl" data-i18n="z_chat">Chat</span>
           <span id="badgeChat" class="zbadge alert hidden">0</span>
         </button>
 
+        <button id="btnReact" class="zbtn" type="button">
+          <span class="zico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 21s-7-4.5-9-9.2C1.6 8.5 3.7 5 7.2 5c2 0 3.7 1.1 4.8 2.8C13.1 6.1 14.8 5 16.8 5 20.3 5 22.4 8.5 21 11.8 19 16.5 12 21 12 21Z"/></svg></span>
+          <span class="zlbl" data-i18n="z_react">React</span>
+        </button>
+
         <button id="btnShare" class="zbtn zbtn-green" type="button">
-          <span class="zico">🖥️</span>
-          <span class="zlbl" id="lblShare" data-i18n="z_share">Share Screen</span>
+          <span class="zico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="14" rx="2.5"/><path d="M12 14V8m0 0-3 3m3-3 3 3"/></svg></span>
+          <span class="zlbl" id="lblShare" data-i18n="z_share">Share</span>
         </button>
 
         <button id="btnWhiteboard" class="zbtn" type="button">
-          <span class="zico">📝</span>
+          <span class="zico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="m8 12 3-3 2 2 3-3M8 21l2-4m6 4-2-4"/></svg></span>
           <span class="zlbl" id="lblWhiteboard" data-i18n="z_wb">Whiteboard</span>
         </button>
 
+        <button id="btnSecurity" class="zbtn mod-only hidden" type="button">
+          <span class="zico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3 4 6v6c0 5 3.4 9.3 8 10.5 4.6-1.2 8-5.5 8-10.5V6l-8-3Z"/><path d="M9.5 12.2 11.3 14l3.7-3.8"/></svg></span>
+          <span class="zlbl" data-i18n="z_security">Host tools</span>
+        </button>
+
         <button id="btnRecord" class="zbtn mod-only hidden" type="button">
-          <span class="zico" id="icoRec">⏺️</span>
+          <span class="zico" id="icoRec"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5" fill="currentColor"/></svg></span>
           <span class="zlbl" id="lblRec" data-i18n="z_record">Record</span>
         </button>
 
         <button id="btnPauseRec" class="zbtn hidden" type="button">
-          <span class="zico" id="icoPauseRec">⏸️</span>
+          <span class="zico" id="icoPauseRec"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg></span>
           <span class="zlbl" id="lblPauseRec" data-i18n="z_pause">Pause</span>
         </button>
 
         <button id="btnLive" class="zbtn host-only hidden" type="button">
-          <span class="zico">📡</span>
+          <span class="zico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="2.2" fill="currentColor"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.6 4.6a10.5 10.5 0 0 0 0 14.8M19.4 4.6a10.5 10.5 0 0 1 0 14.8"/></svg></span>
           <span class="zlbl" id="lblLive" data-i18n="z_live">Go Live</span>
         </button>
 
         <button id="btnVbg" class="zbtn" type="button">
-          <span class="zico">🖼️</span>
+          <span class="zico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5-4 4-2-2-5 5"/></svg></span>
           <span class="zlbl" data-i18n="z_vbg">Background</span>
         </button>
 
-        <button id="btnReact" class="zbtn" type="button">
-          <span class="zico">😊</span>
-          <span class="zlbl" data-i18n="z_react">Reactions</span>
-        </button>
-
         <button id="btnRenameBar" class="zbtn" type="button">
-          <span class="zico">✏️</span>
+          <span class="zico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></span>
           <span class="zlbl" data-i18n="z_rename">Rename</span>
         </button>
       </div>
 
       <div class="zb-group">
-        <button id="btnLeave" class="zbtn-end" type="button" data-i18n="z_end">End</button>
+        <button id="btnLeave" class="zbtn-end" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>
+          <span data-i18n="z_end">Leave</span>
+        </button>
       </div>
     </footer>
 
@@ -818,8 +847,8 @@
   <!-- Toast -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/vbg.js?v=20261129d"></script>
-  <script src="/static/wb.js?v=20261129d"></script>
-  <script src="/static/app.js?v=20261129d"></script>
+  <script src="/static/vbg.js?v=20261129e"></script>
+  <script src="/static/wb.js?v=20261129e"></script>
+  <script src="/static/app.js?v=20261129e"></script>
 </body>
 </html>

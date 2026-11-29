@@ -13,12 +13,15 @@ window.WhiteboardEngine = (() => {
   let color = "#111827";
   let width = 3;
   let theme = "light";
+  let transparent = false;
   let open = false;
   let allowAll = false;
   let drawing = false;
   let activeStroke = null;
   let lasers = new Map(); // peerId -> {x, y, name, ts}
   let laserRaf = null;
+  let extraCanvas = null;
+  let extraCtx = null;
 
   function uid() {
     return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
@@ -57,7 +60,7 @@ window.WhiteboardEngine = (() => {
     };
 
     const onDown = (e) => {
-      if (!open || !canDrawFn()) return;
+      if ((!open && !transparent) || !canDrawFn()) return;
       e.preventDefault();
       const [x, y] = getPos(e);
       if (tool === "laser") {
@@ -96,7 +99,7 @@ window.WhiteboardEngine = (() => {
     };
 
     const onMove = (e) => {
-      if (!drawing || !open) return;
+      if (!drawing || (!open && !transparent)) return;
       e.preventDefault();
       const [x, y] = getPos(e);
       if (tool === "laser") {
@@ -217,21 +220,24 @@ window.WhiteboardEngine = (() => {
     ctx.restore();
   }
 
-  function redraw() {
-    if (!canvas || !ctx) return;
+  function drawTo(targetCanvas, targetCtx, isTransparent) {
+    if (!targetCanvas || !targetCtx) return;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const W = canvas.width / dpr, H = canvas.height / dpr;
-    ctx.fillStyle = theme === "dark" ? "#111827" : "#fafaf9";
-    ctx.fillRect(0, 0, W, H);
-    // Subtle dot grid
-    ctx.fillStyle = theme === "dark" ? "rgba(255,255,255,.08)" : "rgba(15,23,42,.08)";
-    for (let gx = 28; gx < W; gx += 28) {
-      for (let gy = 28; gy < H; gy += 28) ctx.fillRect(gx, gy, 1.5, 1.5);
+    const W = targetCanvas.width / dpr, H = targetCanvas.height / dpr;
+    if (isTransparent) {
+      targetCtx.clearRect(0, 0, W, H);
+    } else {
+      targetCtx.fillStyle = theme === "dark" ? "#111827" : "#fafaf9";
+      targetCtx.fillRect(0, 0, W, H);
+      targetCtx.fillStyle = theme === "dark" ? "rgba(255,255,255,.08)" : "rgba(15,23,42,.08)";
+      for (let gx = 28; gx < W; gx += 28) {
+        for (let gy = 28; gy < H; gy += 28) targetCtx.fillRect(gx, gy, 1.5, 1.5);
+      }
     }
+    const prevCtx = ctx;
+    ctx = targetCtx;
     for (const s of strokes) drawOne(s, W, H);
     if (activeStroke) drawOne(activeStroke, W, H);
-
-    // Ephemeral laser pointers
     const now = performance.now();
     let anyLaser = false;
     for (const [k, l] of [...lasers.entries()]) {
@@ -251,9 +257,66 @@ window.WhiteboardEngine = (() => {
       }
       ctx.restore();
     }
+    ctx = prevCtx;
     if (anyLaser && !laserRaf) {
       laserRaf = requestAnimationFrame(() => { laserRaf = null; redraw(); });
     }
+  }
+
+  function redraw() {
+    drawTo(canvas, ctx, false);
+    if (extraCanvas && extraCtx && transparent) drawTo(extraCanvas, extraCtx, true);
+  }
+
+  function attachOverlay(overlayEl) {
+    extraCanvas = overlayEl;
+    extraCtx = overlayEl.getContext("2d");
+    const resizeOv = () => {
+      if (!extraCanvas || !extraCanvas.parentElement) return;
+      const r = extraCanvas.parentElement.getBoundingClientRect();
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const w = Math.max(320, Math.floor(r.width));
+      const h = Math.max(200, Math.floor(r.height));
+      if (extraCanvas.width !== Math.floor(w * dpr) || extraCanvas.height !== Math.floor(h * dpr)) {
+        extraCanvas.width = Math.floor(w * dpr);
+        extraCanvas.height = Math.floor(h * dpr);
+        extraCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        redraw();
+      }
+    };
+    window.addEventListener("resize", resizeOv);
+    extraCanvas._ovResize = resizeOv;
+    const getPos = (e) => {
+      const rect = extraCanvas.getBoundingClientRect();
+      return [
+        Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))),
+        Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height))),
+      ];
+    };
+    extraCanvas.addEventListener("pointerdown", (e) => {
+      if (!transparent || !canDrawFn()) return;
+      e.preventDefault();
+      const [x, y] = getPos(e);
+      if (tool === "laser") { sendFn({ type: "wb_laser", x, y }); showLaser("_local", "", x, y); drawing = true; return; }
+      if (tool === "eraser") {
+        const hit = hitTestStroke(x, y);
+        if (hit) { strokes = strokes.filter((s) => s.id !== hit.id); redraw(); sendFn({ type: "wb_erase", id: hit.id }); }
+        drawing = true; return;
+      }
+      if (tool === "text") {
+        const txt = window.prompt("Text:");
+        if (txt && txt.trim()) {
+          const st = { id: uid(), tool: "text", color, width, x1: x, y1: y, text: txt.trim().slice(0, 400) };
+          strokes.push(st); redraw(); sendFn({ type: "wb_stroke", stroke: st });
+        }
+        return;
+      }
+      drawing = true;
+      activeStroke = (tool === "pen" || tool === "highlighter")
+        ? { id: uid(), tool, color, width: tool === "highlighter" ? Math.max(14, width * 4) : width, points: [[x, y]] }
+        : { id: uid(), tool, color, width, x1: x, y1: y, x2: x, y2: y };
+      redraw();
+    });
   }
 
   function showLaser(peerId, name, x, y) {
@@ -287,16 +350,24 @@ window.WhiteboardEngine = (() => {
 
   return {
     init,
+    attachOverlay,
     applyState,
     pushRemoteStroke,
     showLaser,
     redraw,
     downloadPng,
-    resize: () => canvas?._wbResize?.(),
+    setOverlayActive: (on) => {
+      transparent = Boolean(on);
+      if (transparent && extraCanvas?._ovResize) requestAnimationFrame(() => { extraCanvas._ovResize(); redraw(); });
+      else redraw();
+    },
+    isOverlayActive: () => transparent,
+    resize: () => { canvas?._wbResize?.(); extraCanvas?._ovResize?.(); },
     setTool: (t) => { tool = t; },
     setColor: (c) => { color = c; },
     setWidth: (w) => { width = Number(w) || 3; },
     getCanvas: () => canvas,
+    getOverlayCanvas: () => extraCanvas,
     isOpen: () => open,
     isAllowAll: () => allowAll,
     getTheme: () => theme,
