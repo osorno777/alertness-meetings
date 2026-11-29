@@ -283,16 +283,6 @@ async def run_tests() -> None:
                     cm_aud = await recv_until(ws1, "chat")
                     assert cm_aud["message"]["media"]["kind"] == "audio" and cm_aud["message"]["text"] == "Pregunta"
 
-                    # Change password endpoint. NEVER touch the real .admin_secret: point it at the temp dir first.
-                    server.ADMIN_SECRET_FILE = tmp / ".admin_secret"
-                    server.ADMIN_PASSWORD_SOURCE = ".admin_secret"
-                    # the current password is REQUIRED (a session alone cannot change it)
-                    assert (await host.post(f"{base}/api/auth/change-password", json={"newPassword": "new-strong-password-2027"})).status == 401
-                    assert (await host.post(f"{base}/api/auth/change-password", json={"currentPassword": TEST_ADMIN_PW, "newPassword": "change-me-bad"})).status == 400
-                    assert (await host.post(f"{base}/api/auth/change-password", json={"currentPassword": TEST_ADMIN_PW, "newPassword": "short"})).status == 400
-                    assert (await host.post(f"{base}/api/auth/change-password", json={"currentPassword": TEST_ADMIN_PW, "newPassword": "new-strong-password-2027"})).status == 200
-                    assert (await host.post(f"{base}/api/auth/change-password", json={"currentPassword": "new-strong-password-2027", "newPassword": TEST_ADMIN_PW})).status == 200
-
                     # Member-to-member DM under 'everyone' -> succeeds; under 'public_only' -> blocked!
                     await ws2.send_json({"type": "chat", "to": g1_id, "text": "Hola diacono"})
                     assert (await recv_until(ws1, "chat"))["message"]["text"] == "Hola diacono"
@@ -337,6 +327,17 @@ async def run_tests() -> None:
                     await wsh.send_json({"type": "reclaim_host"})
                     r_back = await recv_until(wsh, "role_changed")
                     assert r_back["isHost"] is True
+
+                    # Change password endpoint. NEVER touch the real .admin_secret: point it at the temp dir first.
+                    server.ADMIN_SECRET_FILE = tmp / ".admin_secret"
+                    server.ADMIN_PASSWORD_SOURCE = ".admin_secret"
+                    # the current password is REQUIRED (a session alone cannot change it)
+                    assert (await host.post(f"{base}/api/auth/change-password", json={"newPassword": "new-strong-password-2027"})).status == 401
+                    assert (await host.post(f"{base}/api/auth/change-password", json={"currentPassword": TEST_ADMIN_PW, "newPassword": "change-me-bad"})).status == 400
+                    assert (await host.post(f"{base}/api/auth/change-password", json={"currentPassword": TEST_ADMIN_PW, "newPassword": "short"})).status == 400
+                    assert (await host.post(f"{base}/api/auth/change-password", json={"currentPassword": TEST_ADMIN_PW, "newPassword": "new-strong-password-2027"})).status == 200
+                    assert (await host.post(f"{base}/api/auth/change-password", json={"currentPassword": "new-strong-password-2027", "newPassword": TEST_ADMIN_PW})).status == 200
+                    # (after a password change, host sockets opened before it no longer carry host rights)
 
                     # Disconnect all -> verify room chat & whiteboard cleared immediately
                     await wsh.close()

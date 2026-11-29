@@ -118,8 +118,16 @@ SESSION_SECRET: bytes = (
 )
 
 
+HOST_GENERATION = 0  # +1 on every password change: host sockets opened before it lose host rights
+
+
+def _session_msg(exp_ts: int) -> bytes:
+    pw_tag = hashlib.sha256(_b(ADMIN_PASSWORD)).hexdigest()[:16]
+    return f"host:{exp_ts}:{pw_tag}".encode("ascii")
+
+
 def _sign_session(exp_ts: int) -> str:
-    msg = f"host:{exp_ts}".encode("ascii")
+    msg = _session_msg(exp_ts)
     sig = hmac.new(SESSION_SECRET, msg, hashlib.sha256).hexdigest()
     return f"{exp_ts}.{sig}"
 
@@ -133,7 +141,7 @@ def _verify_session(cookie_val: str) -> bool:
     exp_ts = int(ts_s)
     if exp_ts < int(time.time()):
         return False
-    expected = hmac.new(SESSION_SECRET, f"host:{exp_ts}".encode("ascii"), hashlib.sha256).hexdigest()
+    expected = hmac.new(SESSION_SECRET, _session_msg(exp_ts), hashlib.sha256).hexdigest()
     return hmac.compare_digest(sig, expected)
 
 
@@ -145,11 +153,24 @@ def _client_ip(request: web.Request) -> str:
     if TRUST_PROXY:
         cf = request.headers.get("CF-Connecting-IP", "").strip()
         if cf:
-            return cf
+            return _addr_key(cf)
         fwd = request.headers.get("X-Forwarded-For", "").split(",")[-1].strip()
         if fwd:
-            return fwd
-    return request.remote or "local"
+            return _addr_key(fwd)
+    return _addr_key(request.remote or "local")
+
+
+def _addr_key(addr: str) -> str:
+    """Limits key on the address; an IPv6 client owns a whole /64, so it counts as one (no rotation around limits)."""
+    try:
+        a = ipaddress.ip_address(addr.strip("[]"))
+    except ValueError:
+        return addr
+    if a.version == 6:
+        if a.ipv4_mapped:
+            return str(a.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{a}/64", strict=False))
+    return str(a)
 
 
 def is_host_authenticated(request: web.Request) -> bool:
@@ -201,6 +222,19 @@ def _b(s: str) -> bytes:
     return s.encode("utf-8", "surrogatepass")
 
 
+_SHARED_BUCKETS: dict[tuple, "_Bucket"] = {}
+
+
+def _shared_bucket(key: tuple, rate: float, cap: float) -> "_Bucket":
+    if len(_SHARED_BUCKETS) > 20000:  # bounded: drop the oldest half
+        for k in list(_SHARED_BUCKETS)[:10000]:
+            _SHARED_BUCKETS.pop(k, None)
+    b = _SHARED_BUCKETS.get(key)
+    if b is None:
+        b = _SHARED_BUCKETS[key] = _Bucket(rate, cap)
+    return b
+
+
 def _origin_ok(request: web.Request) -> bool:
     """Browsers always send Origin on WebSocket upgrades: refuse pages from another site (cross-site WS hijack)."""
     origin = request.headers.get("Origin")
@@ -221,6 +255,13 @@ def _finite01(v: Any, lo: float = -1.0, hi: float = 2.0) -> float:
     return round(max(lo, min(hi, f)), 4)
 
 
+def _sweep_fail_keys() -> None:
+    if len(_LOGIN_FAILS) > 5000:
+        now = time.time()
+        for k in [k for k, v in _LOGIN_FAILS.items() if not v or now - max(v) > 600]:
+            _LOGIN_FAILS.pop(k, None)
+
+
 def _may_moderate(room: "Room", actor: str, target: str) -> bool:
     """Host controls on another person: never on oneself, and a co-host never on the primary host."""
     return bool(target) and target != actor and (target != room.host_id or actor == room.host_id)
@@ -239,6 +280,7 @@ async def handle_auth_status(request: web.Request) -> web.Response:
 
 
 async def handle_auth_login(request: web.Request) -> web.Response:
+    _sweep_fail_keys()
     ip = _client_ip(request)
     now = time.time()
     recent = [t for t in _LOGIN_FAILS[ip] if now - t < 60.0]
@@ -278,7 +320,7 @@ async def handle_auth_logout(request: web.Request) -> web.Response:
 async def handle_auth_change_password(request: web.Request) -> web.Response:
     """Rotate the Host password live. Requires a host session AND the current password (a stolen session alone
     cannot take the account over); every existing session is signed out by rotating the session key."""
-    global ADMIN_PASSWORD, ADMIN_PASSWORD_SOURCE, SESSION_SECRET
+    global ADMIN_PASSWORD, ADMIN_PASSWORD_SOURCE, SESSION_SECRET, HOST_GENERATION
     require_host(request)
     if ADMIN_PASSWORD_SOURCE == "env":
         # A password set in .env wins at every start; a live change would silently revert. Change it in .env.
@@ -298,8 +340,8 @@ async def handle_auth_change_password(request: web.Request) -> web.Response:
     if not cur_pw or not secrets.compare_digest(_b(cur_pw), _b(ADMIN_PASSWORD)):
         _LOGIN_FAILS[key].append(now)
         return web.json_response({"error": "invalid_current_password"}, status=401)
-    if len(new_pw) < 8 or len(new_pw) > 128 or new_pw.lower().startswith("change-me"):
-        return web.json_response({"error": "weak_password", "message": "Password must be 8-128 chars and not a placeholder."}, status=400)
+    if len(new_pw) < 12 or len(new_pw) > 128 or new_pw.lower().startswith("change-me"):
+        return web.json_response({"error": "weak_password", "message": "Password must be 12-128 chars and not a placeholder."}, status=400)
     try:
         new_pw.encode("utf-8")
     except UnicodeEncodeError:
@@ -310,6 +352,7 @@ async def handle_auth_change_password(request: web.Request) -> web.Response:
     ADMIN_PASSWORD = new_pw
     ADMIN_PASSWORD_SOURCE = ".admin_secret (updated)"
     SESSION_SECRET = secrets.token_bytes(32)  # every old session cookie stops working; the caller gets a new one below
+    HOST_GENERATION += 1  # open host WebSockets from before the change lose host rights
     _LOGIN_FAILS.pop(key, None)
     exp = int(now) + SESSION_TTL_SEC
     resp = web.json_response({"ok": True, "persistedTo": ".admin_secret", "expiresAt": exp * 1000})
@@ -542,6 +585,7 @@ class Peer:
 
 VALID_CHAT_POLICIES = {"everyone", "public_only", "hosts_only", "disabled"}
 MAX_WB_STROKES = 2000
+MAX_WB_POINTS = 60000  # all strokes of a room together (one full board stays a few MB at most)
 
 
 @dataclass
@@ -568,6 +612,7 @@ class Room:
     cohost_ids: set[str] = field(default_factory=set)
     presenter_ids: set[str] = field(default_factory=set)
     created_at: float = field(default_factory=time.time)
+    empty_since: float = 0.0  # when the room last became empty (media purge ages from here)
     peers: dict[str, Peer] = field(default_factory=dict)
     waiting: dict[str, Peer] = field(default_factory=dict)
     chat: list[dict[str, Any]] = field(default_factory=list)
@@ -628,13 +673,19 @@ LAN_IP = detect_lan_ip()
 SEND_TIMEOUT_SEC = 5.0  # a peer that stops reading must not stall the room
 
 
+_CLOSE_TASKS: set = set()
+
+
 async def send_json(ws: web.WebSocketResponse, payload: dict[str, Any]) -> None:
     if not ws.closed:
         try:
-            await asyncio.wait_for(ws.send_json(payload), timeout=SEND_TIMEOUT_SEC)
+            data = json.dumps(payload)
+            # 5 s, plus time for big frames at a slow 32 KB/s (a full whiteboard is not a "stuck" peer)
+            await asyncio.wait_for(ws.send_str(data), timeout=SEND_TIMEOUT_SEC + len(data) / 32768)
         except asyncio.TimeoutError:
             # Drop the stuck connection in the background; everyone else keeps receiving.
-            asyncio.get_running_loop().create_task(ws.close(code=1011, message=b"send timeout"))
+            t = asyncio.get_running_loop().create_task(ws.close(code=1011, message=b"send timeout"))
+            _CLOSE_TASKS.add(t); t.add_done_callback(_CLOSE_TASKS.discard)
         except Exception:
             pass
 
@@ -696,7 +747,13 @@ async def admit_peer_to_room(room: Room, peer: Peer, make_host: bool = False) ->
 
 def cleanup_empty_rooms() -> None:
     now = time.time()
-    for code in [c for c, r in ROOMS.items() if not r.peers and not r.waiting and (now - r.created_at) > 3600]:
+    for r in ROOMS.values():
+        if r.peers or r.waiting:
+            r.empty_since = 0.0
+        elif not getattr(r, "empty_since", 0.0):
+            r.empty_since = now
+    for code in [c for c, r in ROOMS.items() if not r.peers and not r.waiting and (now - r.created_at) > 3600
+                 and (now - (getattr(r, "empty_since", 0.0) or now)) > 900]:
         ROOMS.pop(code, None)
         _cleanup_room_media(code)
     if ROOM_MEDIA_DIR.exists():  # folders of rooms that no longer exist (e.g. after a restart)
@@ -707,7 +764,7 @@ def cleanup_empty_rooms() -> None:
 
 def request_origin(request: web.Request) -> str:
     scheme = (request.headers.get("X-Forwarded-Proto") if TRUST_PROXY else None) or request.scheme
-    host = (request.headers.get("X-Forwarded-Host") if TRUST_PROXY else None) or request.host
+    host = request.host  # cloudflared passes the original Host; X-Forwarded-Host is client-controlled
     return f"{scheme}://{host}"
 
 
@@ -990,7 +1047,17 @@ async def handle_upload_room_slide(request: web.Request) -> web.Response:
             })
         elif ext == ".pdf":
             try:
-                pdf_slides = await asyncio.to_thread(_render_pdf_slides_sync, tmp_path, room_dir, stem, code, max(1, 60 - len(room.slides)))
+                budget = 60 - len(room.slides) - len(added)
+                if budget <= 0:
+                    tmp_path.unlink(missing_ok=True)
+                    return web.json_response({"error": "deck_limit_reached", "added": added}, status=400)
+                pdf_slides = await asyncio.to_thread(_render_pdf_slides_sync, tmp_path, room_dir, stem, code, budget)
+                room_bytes = _room_media_bytes(code)
+                if room_bytes > MEDIA_MAX_ROOM_BYTES:
+                    for s_ in pdf_slides:
+                        (room_dir / s_["url"].rsplit("/", 1)[-1]).unlink(missing_ok=True)
+                    tmp_path.unlink(missing_ok=True)
+                    return web.json_response({"error": "room_media_full", "added": added}, status=413)
                 added.extend(pdf_slides)
             except Exception:
                 return web.json_response({"error": "pdf_render_failed"}, status=400)
@@ -1574,15 +1641,20 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
     ip = _client_ip(request)
     if _WS_OPEN[ip] >= MAX_WS_PER_IP:
         raise web.HTTPTooManyRequests(text="too many open connections from this address")
-    ws_authed_host = is_host_authenticated(request)
+    ws_authed_host_at_connect = is_host_authenticated(request)
+    ws_generation = HOST_GENERATION
+
+    def ws_host_now() -> bool:
+        return ws_authed_host_at_connect and ws_generation == HOST_GENERATION
+
     ws = web.WebSocketResponse(heartbeat=25.0, max_msg_size=256 * 1024)
     await ws.prepare(request)
     _WS_OPEN[ip] += 1
     peer_id = secrets.token_hex(6)
     current_room: Room | None = None
     bucket = _Bucket(WS_RATE_PER_SEC, WS_RATE_BURST)
-    chat_bucket = _Bucket(CHAT_RATE_PER_SEC, CHAT_RATE_BURST)
-    media_bucket = _Bucket(MEDIA_NOTE_PER_SEC, MEDIA_NOTE_BURST)  # voice/video notes: about 150x a text line
+    chat_bucket = _Bucket(CHAT_RATE_PER_SEC, CHAT_RATE_BURST)  # replaced by the shared (address, room) bucket at join
+    media_bucket = _Bucket(MEDIA_NOTE_PER_SEC, MEDIA_NOTE_BURST)
     dropped = 0
 
     try:
@@ -1620,7 +1692,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 room = ROOMS.get(code)
                 is_new = room is None
                 if room is None:
-                    if not ws_authed_host:
+                    if not ws_host_now():
                         await send_json(ws, {"type": "error", "code": "room_not_found"})
                         continue
                     room = Room(
@@ -1632,7 +1704,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     )
                     ROOMS[code] = room
 
-                is_host = ws_authed_host or (bool(host_token) and secrets.compare_digest(_b(host_token), _b(room.host_token)))
+                is_host = ws_host_now() or (bool(host_token) and secrets.compare_digest(_b(host_token), _b(room.host_token)))
                 if not is_host:
                     if room.locked:
                         await send_json(ws, {"type": "error", "code": "room_locked"})
@@ -1684,6 +1756,8 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     vbg=str(data.get("vbg") or "none")[:32],
                 )
                 current_room = room
+                chat_bucket = _shared_bucket(("chat", ip, room.code), CHAT_RATE_PER_SEC, CHAT_RATE_BURST)
+                media_bucket = _shared_bucket(("media", ip, room.code), MEDIA_NOTE_PER_SEC, MEDIA_NOTE_BURST)
                 # Waiting room holds guests even when no host is online yet (they are admitted when one arrives).
                 if not is_host and room.waiting_room:
                     room.waiting[peer_id] = peer
@@ -1951,7 +2025,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                             "action": "play", "mode": "synth", "instrument": inst,
                             "tuneId": str(data.get("tuneId") or "")[:40],
                             "notes": str(data.get("notes") or "")[:2500],
-                            "bpm": max(40, min(180, int(data.get("bpm")) if str(data.get("bpm") or "").isdigit() else 92)),
+                            "bpm": max(40, min(180, int(data.get("bpm")) if (str(data.get("bpm") or "").isascii() and str(data.get("bpm") or "").isdigit()) else 92)),
                             "title": str(data.get("title") or "")[:120],
                             "ts": int(time.time() * 1000),
                         }
@@ -1987,7 +2061,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     await broadcast(current_room, {"type": "room_updated", "room": current_room.summary()})
                     await notify_host_waiting(current_room)
 
-            elif mtype == "reclaim_host" and ws_authed_host:
+            elif mtype == "reclaim_host" and ws_host_now():
                 me = current_room.peers.get(peer_id)
                 if me and current_room.host_id != peer_id:
                     old_id = current_room.host_id
@@ -2029,7 +2103,10 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 await notify_host_waiting(current_room)
 
             elif mtype == "host_mute_all" and current_room.is_moderator(peer_id):
-                await broadcast(current_room, {"type": "force_mute", "by": current_room.peers[peer_id].name}, exclude=peer_id)
+                by = current_room.peers[peer_id].name
+                for pid, p in list(current_room.peers.items()):
+                    if pid != peer_id and not current_room.is_moderator(pid):
+                        await send_json(p.ws, {"type": "force_mute", "by": by})
 
             elif mtype == "host_mute" and current_room.is_moderator(peer_id):
                 target = current_room.peers.get(str(data.get("peerId") or ""))
@@ -2123,7 +2200,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 if "chatPolicy" in data and str(data["chatPolicy"]) in VALID_CHAT_POLICIES:
                     current_room.chat_policy = str(data["chatPolicy"])
                 # Brand decides which guest entry password applies: only the logged-in host (cookie) may change it.
-                if "brand" in data and str(data["brand"]) in VALID_BRANDS and ws_authed_host:
+                if "brand" in data and str(data["brand"]) in VALID_BRANDS and ws_host_now():
                     current_room.brand = str(data["brand"])
                 if "title" in data:
                     t = str(data["title"]).strip()[:80]
@@ -2181,6 +2258,9 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     current_room.wb_strokes.append(clean)
                     if len(current_room.wb_strokes) > MAX_WB_STROKES:
                         current_room.wb_strokes = current_room.wb_strokes[-MAX_WB_STROKES:]
+                    total_pts = sum(len(s.get("points") or ()) for s in current_room.wb_strokes)
+                    while total_pts > MAX_WB_POINTS and len(current_room.wb_strokes) > 1:
+                        total_pts -= len(current_room.wb_strokes.pop(0).get("points") or ())
                     await broadcast(current_room, {"type": "wb_stroke", "stroke": clean}, exclude=peer_id)
 
             elif mtype == "wb_erase":
@@ -2255,7 +2335,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
             current_room.cohost_ids.discard(peer_id)
             current_room.presenter_ids.discard(peer_id)
             removed = current_room.peers.pop(peer_id, None)
-            if had_present and current_room.peers:
+            if had_present:
                 await _rotate_presenter_token(current_room)  # a departed presenter's token stops working
             if removed:
                 if current_room.host_id == peer_id:
@@ -2323,12 +2403,12 @@ def _csp(request: web.Request) -> str:
     ws_src = f" wss://{host} ws://{host}" if re.fullmatch(r"[A-Za-z0-9.\-]+(:\d{1,5})?", host) else ""
     return "; ".join([
         "default-src 'self'",
-        "script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval' 'unsafe-eval'",
+        "script-src 'self' https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation@0.1.1675465747/ 'wasm-unsafe-eval' 'unsafe-eval'",
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: blob:",
         "media-src 'self' data: blob:",
         "font-src 'self' data:",
-        f"connect-src 'self' https://cdn.jsdelivr.net{ws_src}",
+        f"connect-src 'self' https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation@0.1.1675465747/{ws_src}",
         "worker-src 'self' blob:",
         "manifest-src 'self'",
         "object-src 'none'",
