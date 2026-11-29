@@ -1,0 +1,105 @@
+# -*- coding: utf-8 -*-
+"""29 Nov 2026 first live test: two hosts got two random rooms and guests could not find either. Now:
+an empty room box = the site's main room for hosts; a second host joins the SAME room as co-host; a guest with an empty
+box lands in the running room (main room, or the one schedule room that is live); before any host opens it the guest
+gets room_not_found (the page then retries)."""
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import _guard  # noqa: E402,F401
+import asyncio
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+PW = "ci-one-room-secret-password-2026"
+os.environ["MEETINGS_ADMIN_PASSWORD"] = PW
+os.environ["MEETINGS_HOST"] = "127.0.0.1"
+os.environ["MEETINGS_TRUST_PROXY"] = "0"
+
+import aiohttp  # noqa: E402
+from aiohttp import web  # noqa: E402
+
+import media_pipeline as MP  # noqa: E402
+import server  # noqa: E402
+
+BH = {"Host": "meet.bautistashistoricos.com"}
+GPW = "placeholder-bh-entry"
+
+
+async def recv_until(ws, want, limit=60):
+    for _ in range(limit):
+        m = await asyncio.wait_for(ws.receive_json(), timeout=3.0)
+        if m.get("type") == want:
+            return m
+    raise AssertionError(f"did not receive {want}")
+
+
+async def run() -> None:
+    n = 0
+    with tempfile.TemporaryDirectory(prefix="meetings_one_") as tmpdir:
+        tmp = Path(tmpdir)
+        server.DB_FILE = tmp / "meetings_db.json"
+        MP.RECORDINGS_DIR = tmp / "recordings"; MP.RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
+        MP.INTEGRATIONS_FILE = tmp / "integrations.json"
+        server.ROOM_MEDIA_DIR = tmp / "room_media"
+        server.ROOMS.clear()
+        server.GUEST_PASSWORDS.update({"bh": GPW, "ab": "", "alertness": ""})
+        runner = web.AppRunner(server.create_app()); await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0); await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        base, wsb = f"http://127.0.0.1:{port}", f"ws://127.0.0.1:{port}"
+        jar = lambda: aiohttp.CookieJar(unsafe=True)  # noqa: E731
+        async with aiohttp.ClientSession(cookie_jar=jar()) as john, aiohttp.ClientSession(cookie_jar=jar()) as valentin, \
+                aiohttp.ClientSession() as guest:
+            for s in (john, valentin):
+                assert (await s.post(f"{base}/api/auth/login", json={"password": PW})).status == 200
+
+            # guest first, nothing running: room_not_found (the page keeps retrying)
+            async with guest.ws_connect(f"{wsb}/ws", headers=BH) as g0:
+                await g0.send_json({"type": "join", "room": "", "name": "Pamela", "sitePassword": GPW})
+                assert (await g0.receive_json()).get("code") == "room_not_found"
+            print("[PASS] guest before any host: room_not_found (page retries), no host prompt"); n += 1
+
+            # both pastors press Iniciar with an EMPTY box -> the same main room
+            r1 = await (await john.post(f"{base}/api/rooms", json={"title": "Culto"}, headers=BH)).json()
+            assert r1["room"]["code"] == "reunion-bh", r1
+            async with john.ws_connect(f"{wsb}/ws", headers=BH) as j:
+                await j.send_json({"type": "join", "room": r1["room"]["code"], "name": "Pastor John", "hostToken": r1["hostToken"]})
+                jj = await recv_until(j, "joined"); assert jj["isHost"] is True
+                r2 = await (await valentin.post(f"{base}/api/rooms", json={"title": "Culto"}, headers=BH)).json()
+                assert r2["room"]["code"] == "reunion-bh" and r2["existing"] is True, r2
+                async with valentin.ws_connect(f"{wsb}/ws", headers=BH) as v:
+                    await v.send_json({"type": "join", "room": r2["room"]["code"], "name": "Pastor Valentín", "hostToken": r2["hostToken"]})
+                    vj = await recv_until(v, "joined")
+                    assert vj["isHost"] is False and vj["isCoHost"] is True, vj
+                    assert server.ROOMS["reunion-bh"].host_id == jj["peerId"], "the first pastor keeps the host seat"
+                    print("[PASS] two hosts, empty box: SAME room 'reunion-bh'; the second joins as co-host"); n += 1
+
+                    # a guest with an EMPTY box and BH2027-style password lands in that room
+                    async with guest.ws_connect(f"{wsb}/ws", headers=BH) as g:
+                        await g.send_json({"type": "join", "room": "", "name": "Pamela", "sitePassword": GPW})
+                        m = await g.receive_json()
+                        assert m["type"] in ("waiting", "joined") and m["room"]["code"] == "reunion-bh", m
+                    print("[PASS] guest with an empty box + entry password reaches 'reunion-bh'"); n += 1
+            await asyncio.sleep(0.3)
+
+            # a meeting started from the schedule ('culto-adoracion'): a guest with an empty box finds it
+            server.ROOMS.clear()
+            r3 = await (await john.post(f"{base}/api/rooms", json={"code": "culto-adoracion"}, headers=BH)).json()
+            async with john.ws_connect(f"{wsb}/ws", headers=BH) as j2:
+                await j2.send_json({"type": "join", "room": "culto-adoracion", "name": "Pastor John", "hostToken": r3["hostToken"]})
+                await recv_until(j2, "joined")
+                async with guest.ws_connect(f"{wsb}/ws", headers=BH) as g2:
+                    await g2.send_json({"type": "join", "room": "", "name": "Hermano", "sitePassword": GPW})
+                    m = await g2.receive_json()
+                    assert m["room"]["code"] == "culto-adoracion", m
+            print("[PASS] the one live schedule room (culto-adoracion) is found from an empty box"); n += 1
+        await runner.cleanup()
+    print(f"\nALL {n} ONE-ROOM CHECKS PASSED")
+
+
+if __name__ == "__main__":
+    asyncio.run(run())

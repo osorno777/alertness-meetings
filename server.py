@@ -428,6 +428,23 @@ def ensure_self_signed_cert(lan_ip: str) -> tuple[Path, Path] | None:
         return None
 
 
+MAIN_ROOMS = {"bh": "reunion-bh", "alertness": "reunion-aai", "ab": "reunion-ab"}  # empty room box -> this room
+
+
+def main_room(brand: str) -> str:
+    return MAIN_ROOMS.get(brand, "reunion-aai")
+
+
+def room_for_empty_box(brand: str) -> str:
+    """Empty room box for a guest: the site's main room if it is running; otherwise, if exactly ONE room of this site
+    is running with a host present (e.g. started from the schedule as 'culto-adoracion'), that room."""
+    main = main_room(brand)
+    if main in ROOMS and ROOMS[main].peers:
+        return main
+    live = [r.code for r in ROOMS.values() if r.brand == brand and r.host_id and r.host_id in r.peers]
+    return live[0] if len(live) == 1 else main
+
+
 def gen_room_code() -> str:
     alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
     part = lambda n: "".join(secrets.choice(alphabet) for _ in range(n))
@@ -1109,7 +1126,9 @@ async def handle_create_room(request: web.Request) -> web.Response:
     brand = brand_or_site(data.get("brand"), request)
     default_title = {"bh": "Reunión Bautista Histórica", "ab": "Alertness Books Meeting"}.get(brand, "Alertness Meeting")
     title = str(data.get("title") or "").strip()[:80] or default_title
-    code = clean_code(str(data.get("code") or "")) or gen_room_code()
+    # Empty box = the site's main room, so every host and guest lands in the SAME room (29 Nov test: two hosts got
+    # two random rooms and nobody else could find either).
+    code = clean_code(str(data.get("code") or "")) or main_room(brand)
     if code in ROOMS and ROOMS[code].peers:
         return web.json_response({"room": ROOMS[code].summary(), "hostToken": ROOMS[code].host_token, "existing": True})
     room = Room(
@@ -1707,7 +1726,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 continue  # one room per socket
 
             if mtype == "join":
-                code = clean_code(str(data.get("room") or "")) or gen_room_code()
+                code = clean_code(str(data.get("room") or "")) or room_for_empty_box(brand_or_site(data.get("brand"), request))
                 brand = brand_or_site(data.get("brand"), request)
                 name = str(data.get("name") or "").strip()[:50] or ("Invitado" if brand == "bh" else "Guest")
                 passcode = str(data.get("passcode") or "").strip()
@@ -1790,7 +1809,12 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     await send_json(ws, {"type": "waiting", "peerId": peer_id, "room": room.summary()})
                     await notify_host_waiting(room)
                 else:
-                    await admit_peer_to_room(room, peer, make_host=is_host)
+                    if is_host and room.host_id in room.peers and room.host_id != peer_id:
+                        # A second host (the other pastor) joins the SAME room as co-host; nobody's seat is taken.
+                        room.cohost_ids.add(peer_id)
+                        await admit_peer_to_room(room, peer, make_host=False)
+                    else:
+                        await admit_peer_to_room(room, peer, make_host=is_host)
 
             elif current_room is None:
                 continue

@@ -35,7 +35,7 @@
       install_app_now: "Instalar App", phone_pc_apps: "Celular / PC",
       tile_new: "Nueva Reunión", tile_join: "Unirse", tile_schedule: "Programar", tile_golive: "Transmitir en Vivo",
       camera_off: "Cámara apagada", start_or_join: "Iniciar o Unirse a una Reunión",
-      lbl_name: "Tu Nombre", lbl_room: "ID de Sala o Enlace (vacío = nueva)",
+      lbl_name: "Tu Nombre", lbl_room: "ID de Sala o Enlace (vacío = reunión principal)",
       lbl_title: "Tema de la Reunión", lbl_passcode: "Clave (opcional)",
       lbl_admission: "Ingreso de Invitados:", admit_direct: "Admitir Directo", admit_waiting: "Sala de Espera",
       btn_start_now: "Iniciar Reunión", btn_join_now: "Unirse",
@@ -126,7 +126,7 @@
       install_app_now: "Install App", phone_pc_apps: "Phone / PC",
       tile_new: "New Meeting", tile_join: "Join", tile_schedule: "Schedule", tile_golive: "Go Live",
       camera_off: "Camera Off", start_or_join: "Start or Join a Meeting",
-      lbl_name: "Your Name", lbl_room: "Meeting ID / Link (blank = new)",
+      lbl_name: "Your Name", lbl_room: "Meeting ID / Link (blank = main meeting)",
       lbl_title: "Meeting Topic", lbl_passcode: "Passcode (optional)",
       lbl_admission: "Guest Admission:", admit_direct: "Admit Directly", admit_waiting: "Waiting Room",
       btn_start_now: "Start Meeting", btn_join_now: "Join",
@@ -1099,7 +1099,11 @@
     if (state.ws && state.ws.readyState === WebSocket.OPEN) state.ws.send(JSON.stringify(obj));
   }
 
+  const MAIN_ROOMS = { bh: "reunion-bh", alertness: "reunion-aai", ab: "reunion-ab" };
+  let waitRetryTimer = null;
+
   async function startNewOrJoin(isCreate, overrideCfg = null) {
+    clearTimeout(waitRetryTimer);
     $("lobbyError").classList.add("hidden");
     const name = ($("inpName").value || "").trim() || (state.brand === "bh" ? "Anfitrión" : "Host");
     saveDisplayName(name);
@@ -1109,6 +1113,12 @@
     const passcode = (overrideCfg?.passcode ?? $("inpPasscode").value).trim();
     const waitingRoom = overrideCfg?.waitingRoom ?? state.waitingRoomMode;
     state.autoRecordNext = Boolean(overrideCfg?.autoRecord);
+
+    // Guests never see the host login: "Iniciar" from a guest simply joins (the main room if the box is empty).
+    if (isCreate && !state.hostAuthed) isCreate = false;
+    // Empty box: hosts open the site's main room; guests send it empty and the server picks the running room.
+    if (!code && isCreate) code = MAIN_ROOMS[state.brand] || "reunion-aai";
+    state.lastJoin = { code, title, passcode, waitingRoom };
 
     let hostToken = null;
     if (isCreate) {
@@ -1126,11 +1136,6 @@
       hostToken = data.hostToken || null;
       if (hostToken) sessionStorage.setItem(`htok_${code}`, hostToken);
     } else {
-      if (!code) {
-        $("lobbyError").textContent = state.brand === "bh" ? "Ingresa un código de sala." : "Enter a Meeting ID.";
-        $("lobbyError").classList.remove("hidden");
-        return;
-      }
       hostToken = sessionStorage.getItem(`htok_${code}`) || null;
     }
 
@@ -1175,6 +1180,19 @@
   async function handleWsMessage(msg) {
     switch (msg.type) {
       case "error":
+        if (msg.code === "room_not_found" && !state.hostAuthed && state.lastJoin) {
+          // The host has not opened the room yet: keep the guest here and try again every 8 s (up to ~30 min).
+          state.waitTries = (state.waitTries || 0) + 1;
+          $("lobbyError").textContent = state.brand === "bh"
+            ? "Esperando que el anfitrión abra la reunión… (se reintenta solo)"
+            : "Waiting for the host to open the meeting… (retrying automatically)";
+          $("lobbyError").classList.remove("hidden");
+          if (state.ws) state.ws.close();
+          if (state.waitTries < 225) {
+            waitRetryTimer = setTimeout(() => startNewOrJoin(false, { ...state.lastJoin }), 8000);
+          }
+          break;
+        }
         if (msg.code === "site_password_required" || msg.code === "bad_site_password" || msg.code === "site_password_wait") {
           state.sitePwAsked = true;
           updateSitePwField();
@@ -1211,6 +1229,7 @@
         break;
 
       case "joined":
+        state.waitTries = 0;
         state.myPeerId = msg.peerId;
         state.room = msg.room;
         state.isHost = Boolean(msg.isHost);

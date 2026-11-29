@@ -137,7 +137,8 @@ async def run() -> None:
                 await asyncio.sleep(0.3)
                 assert server.ROOMS[ra["room"]["code"]].brand == "ab", "host-token holder changed the brand"
                 await c.send_json({"type": "join", "room": ra["room"]["code"], "name": "Owner"})
-                assert (await recv_until(c, "joined"))["isHost"] is True  # a logged-in host joining takes the host seat
+                cj = await recv_until(c, "joined")  # a second (logged-in) host joins as co-host, nobody's seat is taken
+                assert cj["isCoHost"] is True and cj["isHost"] is False, cj
                 await c.send_json({"type": "host_settings", "brand": "alertness"})
                 await asyncio.sleep(0.3)
                 assert server.ROOMS[ra["room"]["code"]].brand == "alertness", "logged-in host could not change the brand"
