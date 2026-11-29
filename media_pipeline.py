@@ -85,6 +85,10 @@ def read_dotenv_val(key: str) -> str:
     return ""
 
 
+# Platforms selectable in the 3 manual Go Live slots. All but YouTube/Facebook/Twitch need the Server URL pasted
+# from the platform's live dashboard (Odysee, BitChute, Rumble, X, Vimeo, Kick and LinkedIn give per-account ingests).
+LIVE_PLATFORMS = ("youtube", "facebook", "ivoox", "rtmp", "odysee", "bitchute", "rumble", "twitch", "x", "vimeo", "kick", "linkedin")
+
 PRESET_DESTINATIONS: list[dict[str, Any]] = [
     {
         "id": "local_disk",
@@ -194,7 +198,7 @@ def _normalize_custom_slots(raw: Any, existing: list[dict[str, Any]] | None = No
         item = src_list[i] if i < len(src_list) and isinstance(src_list[i], dict) else {}
         prev = ex_map.get(cid, DEFAULT_CUSTOM_SLOTS[i])
         plat = str(item.get("platform") or prev.get("platform") or "youtube").lower()
-        if plat not in ("youtube", "facebook", "ivoox", "rtmp"):
+        if plat not in LIVE_PLATFORMS:
             plat = "youtube"
         new_key = str(item.get("stream_key") if "stream_key" in item else prev.get("stream_key") or "").strip()
         if new_key.startswith("••••"):

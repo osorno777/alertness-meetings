@@ -982,13 +982,21 @@
             <option value="youtube"${s.platform === "youtube" ? " selected" : ""}>YouTube</option>
             <option value="facebook"${s.platform === "facebook" ? " selected" : ""}>Facebook</option>
             <option value="ivoox"${s.platform === "ivoox" ? " selected" : ""}>iVoox</option>
-            <option value="rtmp"${s.platform === "rtmp" ? " selected" : ""}>RTMP</option>
+            <option value="rtmp"${s.platform === "rtmp" ? " selected" : ""}>RTMP (otro)</option>
+            <option value="odysee"${s.platform === "odysee" ? " selected" : ""}>Odysee</option>
+            <option value="bitchute"${s.platform === "bitchute" ? " selected" : ""}>BitChute</option>
+            <option value="rumble"${s.platform === "rumble" ? " selected" : ""}>Rumble</option>
+            <option value="twitch"${s.platform === "twitch" ? " selected" : ""}>Twitch</option>
+            <option value="x"${s.platform === "x" ? " selected" : ""}>X (Twitter)</option>
+            <option value="vimeo"${s.platform === "vimeo" ? " selected" : ""}>Vimeo</option>
+            <option value="kick"${s.platform === "kick" ? " selected" : ""}>Kick</option>
+            <option value="linkedin"${s.platform === "linkedin" ? " selected" : ""}>LinkedIn Live</option>
           </select>
           <input data-cfld="name" type="text" value="${escapeHtml(s.name || "")}" placeholder="Extra Site #${idx + 1} Name (e.g. Church Channel 2)" />
         </div>
         <input data-cfld="url" type="text" value="${escapeHtml(s.url || "")}" placeholder="Public Channel / Page URL (https://...)" />
         <div class="field-2col">
-          <input data-cfld="rtmp_url" type="text" value="${escapeHtml(s.rtmp_url || "")}" placeholder="RTMP URL (optional for YT/FB)" />
+          <input data-cfld="rtmp_url" type="text" value="${escapeHtml(s.rtmp_url || "")}" placeholder="${state.brand === "bh" ? "URL del servidor (del panel En Vivo de la plataforma; opcional en YouTube/Facebook/Twitch)" : "Server URL (from the platform's Go Live page; optional for YouTube/Facebook/Twitch)"}" />
           <input data-cfld="stream_key" type="password" value="" placeholder="${s.stream_key_set ? `Saved (${s.stream_key_masked})` : "Stream Key"}" autocomplete="off" />
         </div>
       </div>`).join("");
@@ -2346,7 +2354,7 @@
     }
     const wantLocal = chks.some((c) => c.dataset.destKind === "local");
     const wantIvoox = chks.some((c) => c.dataset.destKind === "ivoox");
-    const rtmpChks = chks.filter((c) => ["youtube", "facebook", "rtmp"].includes(c.dataset.destKind));
+    const rtmpChks = chks.filter((c) => c.dataset.destKind !== "local" && c.dataset.destKind !== "ivoox");
     const recLabels = chks.filter((c) => c.dataset.destKind === "local" || c.dataset.destKind === "ivoox").map((c) => c.dataset.destLabel);
 
     if (wantLocal || wantIvoox) {

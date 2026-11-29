@@ -33,3 +33,5 @@ jobs:
           pip install playwright
           python -m playwright install --with-deps chromium
           python tests/test_page_load.py
+      - name: Virtual background engine under the CSP (MediaPipe Tasks from jsDelivr, fake camera)
+        run: python tests/vbg_live_check.py

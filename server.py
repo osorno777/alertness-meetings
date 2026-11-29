@@ -1567,13 +1567,13 @@ async def handle_ws_stream(request: web.Request) -> web.WebSocketResponse:
                 elif did_s in customs_by_id:
                     c = customs_by_id[did_s]
                     plat = str(c.get("platform") or "").lower()
-                    if plat not in ("youtube", "facebook", "rtmp"):
+                    if plat not in MP.LIVE_PLATFORMS or plat == "ivoox":
                         continue
-                    default_base = (
-                        "rtmp://a.rtmp.youtube.com/live2" if plat == "youtube"
-                        else "rtmps://live-api-s.facebook.com:443/rtmp/" if plat == "facebook"
-                        else ""
-                    )
+                    default_base = {
+                        "youtube": "rtmp://a.rtmp.youtube.com/live2",
+                        "facebook": "rtmps://live-api-s.facebook.com:443/rtmp/",
+                        "twitch": "rtmp://live.twitch.tv/app",
+                    }.get(plat, "")  # the others: Server URL from the platform's own live dashboard
                     base_rtmp = str(c.get("rtmp_url") or default_base).rstrip("/")
                     key = str(override_keys.get(did_s) or c.get("stream_key") or "").strip()
                     if base_rtmp and (key or plat == "rtmp"):
@@ -2427,12 +2427,15 @@ def _csp(request: web.Request) -> str:
     ws_src = f" wss://{host} ws://{host}" if re.fullmatch(r"[A-Za-z0-9.\-]+(:\d{1,5})?", host) else ""
     return "; ".join([
         "default-src 'self'",
-        "script-src 'self' https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation@0.1.1675465747/ 'wasm-unsafe-eval' 'unsafe-eval'",
+        "script-src 'self' https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation@0.1.1675465747/"
+        " https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/ 'wasm-unsafe-eval' 'unsafe-eval'",
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: blob:",
         "media-src 'self' data: blob:",
         "font-src 'self' data:",
-        f"connect-src 'self' https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation@0.1.1675465747/{ws_src}",
+        "connect-src 'self' https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation@0.1.1675465747/"
+        " https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/"
+        f" https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/{ws_src}",
         "worker-src 'self' blob:",
         "manifest-src 'self'",
         "object-src 'none'",
