@@ -117,7 +117,7 @@ def is_host_authenticated(request: web.Request) -> bool:
         _LOGIN_FAILS[ip] = [t for t in _LOGIN_FAILS[ip] if now - t < 60.0]
         if len(_LOGIN_FAILS[ip]) >= 10:
             return False  # same limit as /api/auth/login
-        if tok and secrets.compare_digest(tok.encode(), ADMIN_PASSWORD.encode()):
+        if tok and secrets.compare_digest(_b(tok), _b(ADMIN_PASSWORD)):
             return True
         _LOGIN_FAILS[ip].append(now)
     return _verify_session(request.cookies.get(SESSION_COOKIE, ""))
@@ -126,9 +126,9 @@ def is_host_authenticated(request: web.Request) -> bool:
 # --- Abuse limits for public exposure (29 Nov 2026 security review) -----------
 MAX_PEERS_PER_ROOM = 25        # WebRTC mesh: every peer connects to every other peer
 MAX_WAITING_PER_ROOM = 50
-MAX_WS_PER_IP = 8              # concurrent room sockets from one address
+MAX_WS_PER_IP = 30             # concurrent sockets from one address (carrier NAT / church Wi-Fi share one)
 WS_RATE_PER_SEC = 60.0         # signalling/whiteboard messages per peer (ICE bursts fit in the bucket)
-WS_RATE_BURST = 240.0
+WS_RATE_BURST = 600.0
 CHAT_RATE_PER_SEC = 2.0        # chat + reactions per peer
 CHAT_RATE_BURST = 10.0
 _WS_OPEN: dict[str, int] = defaultdict(int)
@@ -148,6 +148,11 @@ class _Bucket:
             self.tokens -= 1.0
             return True
         return False
+
+
+def _b(s: str) -> bytes:
+    """Bytes for constant-time compares; lone surrogates from JSON must not raise (500)."""
+    return s.encode("utf-8", "surrogatepass")
 
 
 def _origin_ok(request: web.Request) -> bool:
@@ -194,7 +199,7 @@ async def handle_auth_login(request: web.Request) -> web.Response:
     except Exception:
         data = {}
     pw = str(data.get("password") or "")
-    if not pw or not secrets.compare_digest(pw.encode(), ADMIN_PASSWORD.encode()):
+    if not pw or not secrets.compare_digest(_b(pw), _b(ADMIN_PASSWORD)):
         _LOGIN_FAILS[ip].append(now)
         return web.json_response({"authenticated": False, "error": "invalid_password"}, status=401)
     _LOGIN_FAILS.pop(ip, None)
@@ -998,6 +1003,27 @@ def _safe_rtmp_url(u: str) -> bool:
     return bool(re.fullmatch(r"rtmps?://[A-Za-z0-9.\-]+(:\d{1,5})?(/[A-Za-z0-9._~\-/?=&%+]*)?", u)) and ".." not in u
 
 
+def _public_rtmp_host(u: str) -> bool:
+    """Refuse loopback, private, link-local and reserved targets (no reaching this PC's or the LAN's services)."""
+    from urllib.parse import urlsplit
+    host = (urlsplit(u.strip()).hostname or "").lower()
+    if not host or host == "localhost" or host.endswith(".local"):
+        return False
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return False
+    for info in infos:
+        ip_s = info[4][0].split("%")[0]
+        try:
+            a = ipaddress.ip_address(ip_s)
+        except ValueError:
+            return False
+        if not a.is_global or a.is_multicast:
+            return False
+    return True
+
+
 def _safe_stream_key(k: str) -> bool:
     return bool(re.fullmatch(r"[A-Za-z0-9._~\-?=&%+]{1,256}", k))
 
@@ -1009,24 +1035,33 @@ async def handle_ws_stream(request: web.Request) -> web.WebSocketResponse:
     if not _origin_ok(request):
         raise web.HTTPForbidden(text="cross-site WebSocket refused")
     cookie_host = is_host_authenticated(request)  # saved stream keys are used only for a logged-in host
+    ip = _client_ip(request)
+    if _WS_OPEN[ip] >= MAX_WS_PER_IP:
+        raise web.HTTPTooManyRequests(text="too many open connections from this address")
     ws = web.WebSocketResponse(heartbeat=20.0, max_msg_size=8 * 1024 * 1024)
     await ws.prepare(request)
+    _WS_OPEN[ip] += 1
     bridge: MP.LiveRtmpBridge | None = None
     room: Room | None = None
+    registered = False  # cleanup only for the stream THIS socket started (a failed attempt must not reset another)
     try:
-        first = await ws.receive()
-        if first.type != WSMsgType.TEXT:
+        try:
+            first = await asyncio.wait_for(ws.receive(), timeout=10.0)
+        except asyncio.TimeoutError:
+            return ws
+        if first.type != WSMsgType.TEXT or len(first.data) > 4096:
             return ws
         cfg_msg = json.loads(first.data)
+        if not isinstance(cfg_msg, dict):
+            return ws
         code = clean_code(str(cfg_msg.get("room") or ""))
         htok = str(cfg_msg.get("hostToken") or "")
         room = ROOMS.get(code)
-        if not room or not secrets.compare_digest(htok.encode(), room.host_token.encode()):
+        if not room or not secrets.compare_digest(_b(htok), _b(room.host_token)):
             await send_json(ws, {"type": "stream_error", "message": "Only the meeting host can live stream."})
             return ws
         if room.code in _STREAMING_ROOMS:
             await send_json(ws, {"type": "stream_error", "message": "This meeting is already streaming."})
-            room = None  # do not reset the running stream's live_targets in finally
             return ws
 
         saved = MP.load_integrations() if cookie_host else {}
@@ -1054,7 +1089,7 @@ async def handle_ws_stream(request: web.Request) -> web.WebSocketResponse:
                 targets.append(("RTMP", f"{cu}/{ck}" if ck else cu))
                 active_names.append("Custom RTMP")
         for _name, _url in targets:  # saved/typed YouTube and Facebook values pass the same check
-            if not _safe_rtmp_url(_url):
+            if not _safe_rtmp_url(_url) or not await asyncio.to_thread(_public_rtmp_host, _url):
                 await send_json(ws, {"type": "stream_error", "message": "Invalid stream address or key."})
                 return ws
         if not targets:
@@ -1062,6 +1097,7 @@ async def handle_ws_stream(request: web.Request) -> web.WebSocketResponse:
             return ws
 
         _STREAMING_ROOMS.add(room.code)
+        registered = True
         bridge = MP.LiveRtmpBridge(targets)
         await bridge.start()
         room.live_targets = active_names
@@ -1084,9 +1120,12 @@ async def handle_ws_stream(request: web.Request) -> web.WebSocketResponse:
     except Exception as exc:
         await send_json(ws, {"type": "stream_error", "message": str(exc)})
     finally:
+        _WS_OPEN[ip] -= 1
+        if _WS_OPEN[ip] <= 0:
+            _WS_OPEN.pop(ip, None)
         if bridge:
             await bridge.stop()
-        if room:
+        if room and registered:
             _STREAMING_ROOMS.discard(room.code)
             room.live_targets = []
             await broadcast(room, {"type": "room_updated", "room": room.summary()})
@@ -1160,7 +1199,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     )
                     ROOMS[code] = room
 
-                is_host = ws_authed_host or (bool(host_token) and secrets.compare_digest(host_token.encode(), room.host_token.encode()))
+                is_host = ws_authed_host or (bool(host_token) and secrets.compare_digest(_b(host_token), _b(room.host_token)))
                 if not is_host:
                     if room.locked:
                         await send_json(ws, {"type": "error", "code": "room_locked"})
@@ -1169,10 +1208,10 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                         fkey = f"passcode:{ip}:{code}"
                         now = time.time()
                         _LOGIN_FAILS[fkey] = [t for t in _LOGIN_FAILS[fkey] if now - t < 300.0]
-                        if len(_LOGIN_FAILS[fkey]) >= 10:
+                        if len(_LOGIN_FAILS[fkey]) >= 20:  # per address+room; shared NAT gets headroom
                             await send_json(ws, {"type": "error", "code": "too_many_attempts"})
                             continue
-                        if not secrets.compare_digest(passcode.encode(), room.passcode.encode()):
+                        if not secrets.compare_digest(_b(passcode), _b(room.passcode)):
                             _LOGIN_FAILS[fkey].append(now)
                             await send_json(ws, {"type": "error", "code": "bad_passcode"})
                             continue
@@ -1377,6 +1416,9 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     current_room.cohost_ids.discard(tid)
                     current_room.host_id = tid
                     current_room.cohost_ids.add(peer_id)  # former host keeps Co-Host controls like Zoom
+                    # New token per transfer: a later-demoted holder cannot rejoin as host with an old one.
+                    # (A logged-in host can always take the room back with reclaim_host.)
+                    current_room.host_token = secrets.token_urlsafe(18)
                     await send_json(target.ws, {"type": "role_changed", "isHost": True, "isCoHost": False, "hostToken": current_room.host_token, "by": me.name})
                     await send_json(me.ws, {"type": "role_changed", "isHost": False, "isCoHost": True, "by": me.name})
                     await broadcast(current_room, {"type": "peer_state", "peer": target.public_info(current_room)})
@@ -1390,6 +1432,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     old_id = current_room.host_id
                     current_room.cohost_ids.discard(peer_id)
                     current_room.host_id = peer_id
+                    current_room.host_token = secrets.token_urlsafe(18)  # the previous holder's token stops working
                     if old_id and old_id in current_room.peers:
                         current_room.cohost_ids.add(old_id)
                         await send_json(current_room.peers[old_id].ws, {"type": "role_changed", "isHost": False, "isCoHost": True, "by": me.name})
@@ -1401,6 +1444,9 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
 
             # --- Moderator controls (Host AND Co-Host) -----------------------
             elif mtype == "admit" and current_room.is_moderator(peer_id):
+                if len(current_room.peers) >= MAX_PEERS_PER_ROOM:
+                    await send_json(ws, {"type": "admit_blocked", "reason": "room_full"})
+                    continue
                 wp = current_room.waiting.pop(str(data.get("peerId") or ""), None)
                 if wp:
                     await admit_peer_to_room(current_room, wp, make_host=False)
@@ -1408,6 +1454,9 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
 
             elif mtype == "admit_all" and current_room.is_moderator(peer_id):
                 for wp in list(current_room.waiting.values()):
+                    if len(current_room.peers) >= MAX_PEERS_PER_ROOM:
+                        await send_json(ws, {"type": "admit_blocked", "reason": "room_full"})
+                        break
                     current_room.waiting.pop(wp.peer_id, None)
                     await admit_peer_to_room(current_room, wp, make_host=False)
                 await notify_host_waiting(current_room)
@@ -1515,7 +1564,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 await broadcast(current_room, {"type": "room_updated", "room": current_room.summary()})
 
             elif mtype == "wb_stroke":
-                if not current_room.wb_open:
+                if not (current_room.wb_open or current_room.screen_sharer_id):
                     continue
                 if not (current_room.wb_allow_all or current_room.is_moderator(peer_id)):
                     continue
@@ -1575,7 +1624,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     await broadcast(current_room, {"type": "wb_state", "whiteboard": current_room.wb_state()})
 
             elif mtype == "wb_laser":
-                if current_room.wb_open and (current_room.wb_allow_all or current_room.is_moderator(peer_id)):
+                if (current_room.wb_open or current_room.screen_sharer_id) and (current_room.wb_allow_all or current_room.is_moderator(peer_id)):
                     peer = current_room.peers.get(peer_id)
                     try:
                         lx, ly = _finite01(data.get("x") or 0), _finite01(data.get("y") or 0)
@@ -1638,6 +1687,10 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
 
 @web.middleware
 async def security_and_cache_middleware(request: web.Request, handler):
+    # State-changing requests from another site's page (even a sibling *.alertnessai.com page, which SameSite=Lax
+    # treats as same-site) are refused. Browsers send Origin on every cross-origin POST/DELETE.
+    if request.method not in ("GET", "HEAD", "OPTIONS") and not _origin_ok(request):
+        raise web.HTTPForbidden(text="cross-site request refused")
     try:
         resp = await handler(request)
     except web.HTTPException as exc:  # 401/404/413 answers get the same headers, then propagate

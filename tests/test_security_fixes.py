@@ -63,6 +63,15 @@ async def run() -> None:
             assert r.status == 401, r.status; n += 1
             r = await anon.get(f"{base}/api/rooms", headers={"Authorization": "Bearer contraseña"})
             assert r.status == 200; n += 1
+            # re-review NIT 7: a lone surrogate is a plain 401 too
+            r = await anon.post(f"{base}/api/auth/login", data=b'{"password": "\\ud800"}', headers={"Content-Type": "application/json"})
+            assert r.status == 401, r.status; n += 1
+            # re-review SF1: a state-changing request from another site's page is refused even with the host cookie
+            r = await host.post(f"{base}/api/integrations", json={"youtube_privacy": "public"}, headers={"Origin": "https://gold.alertnessai.com"})
+            assert r.status == 403, r.status
+            r = await host.post(f"{base}/api/integrations", json={"youtube_privacy": "unlisted"}, headers={"Origin": f"http://127.0.0.1:{port}"})
+            assert r.status == 200, r.status
+            print("[PASS] cross-site POST refused (403), same-site POST accepted; surrogate password 401"); n += 1
 
             # B1: a live room exists; guests see no codes, the host does
             rc = await (await host.post(f"{base}/api/rooms", json={"brand": "bh", "title": "Culto"})).json()
@@ -152,7 +161,7 @@ async def run() -> None:
                         raise AssertionError("third socket from one address was accepted")
                 except aiohttp.WSServerHandshakeError as e:
                     assert e.status == 429, e.status
-            server.MAX_WS_PER_IP = 8
+            server.MAX_WS_PER_IP = 30
             # /api/auth/login swallows the parse error (answers 401 without reading 3 MB); a route that does not
             # catch it shows the cap itself.
             big = await anon.post(f"{base}/api/auth/login", data=b"x" * (3 * 1024 * 1024), headers={"Content-Type": "application/json"})
@@ -168,13 +177,13 @@ async def run() -> None:
                 await recv_until(h3, "joined")
                 async with anon.ws_connect(f"{wsb}/ws") as gb:
                     codes = []
-                    for i in range(12):
+                    for i in range(22):
                         await gb.send_json({"type": "join", "room": rc3["room"]["code"], "brand": "bh", "name": "B", "passcode": f"{i:04d}"})
                         codes.append((await gb.receive_json())["code"])
-                    assert codes[:10] == ["bad_passcode"] * 10 and codes[10:] == ["too_many_attempts"] * 2, codes
+                    assert codes[:20] == ["bad_passcode"] * 20 and codes[20:] == ["too_many_attempts"] * 2, codes
                     await gb.send_json({"type": "join", "room": rc3["room"]["code"], "brand": "bh", "name": "B", "passcode": "4321"})
                     assert (await gb.receive_json())["code"] == "too_many_attempts"
-            print("[PASS] S2 passcode guessing locked after 10 tries (even the right code waits)"); n += 1
+            print("[PASS] S2 passcode guessing locked after 20 tries per address+room (even the right code waits)"); n += 1
 
             # S3: a WebSocket opened by a page on another site is refused
             try:
@@ -192,6 +201,49 @@ async def run() -> None:
             r = await anon.get(f"{base}/recordings/nope.mp4")
             assert "no-store" in r.headers.get("Cache-Control", ""), dict(r.headers)
             print("[PASS] S5 no-store on /api and /recordings"); n += 1
+
+            # re-review SF2: a wrong-token /ws/stream attempt must not reset a running stream's guard
+            rc5 = await (await host.post(f"{base}/api/rooms", json={"brand": "bh"})).json()
+            c5 = rc5["room"]["code"]
+            server._STREAMING_ROOMS.add(c5); server.ROOMS[c5].live_targets = ["YouTube Live"]
+            async with anon.ws_connect(f"{wsb}/ws/stream") as s1:
+                await s1.send_json({"room": c5, "hostToken": "wrong", "youtube": True})
+                assert (await s1.receive_json())["type"] == "stream_error"
+            await asyncio.sleep(0.2)
+            assert c5 in server._STREAMING_ROOMS and server.ROOMS[c5].live_targets == ["YouTube Live"]
+            server._STREAMING_ROOMS.discard(c5)
+            # SF3: an oversized first stream message is dropped
+            async with anon.ws_connect(f"{wsb}/ws/stream") as s2:
+                await s2.send_str("x" * 5000)
+                m = await s2.receive()
+                assert m.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSING), m
+            print("[PASS] failed stream attempts leave a running stream alone; oversized first frame dropped"); n += 1
+
+            # NIT 11 + admit cap: transfer rotates the host token; admit stops at the room cap
+            rc6 = await (await host.post(f"{base}/api/rooms", json={"brand": "bh"})).json()
+            c6, t6 = rc6["room"]["code"], rc6["hostToken"]
+            async with host.ws_connect(f"{wsb}/ws") as h6, anon.ws_connect(f"{wsb}/ws") as g6, anon.ws_connect(f"{wsb}/ws") as g7:
+                await h6.send_json({"type": "join", "room": c6, "brand": "bh", "name": "P", "hostToken": t6})
+                await recv_until(h6, "joined")
+                await g6.send_json({"type": "join", "room": c6, "brand": "bh", "name": "G"})
+                g6id = (await recv_until(g6, "waiting"))["peerId"]
+                await h6.send_json({"type": "admit", "peerId": g6id}); await recv_until(g6, "joined")
+                await g7.send_json({"type": "join", "room": c6, "brand": "bh", "name": "H"})
+                await recv_until(g7, "waiting")
+                server.MAX_PEERS_PER_ROOM = 2  # the room fills while g7 waits
+                await h6.send_json({"type": "admit_all"})
+                assert (await recv_until(h6, "admit_blocked"))["reason"] == "room_full"
+                server.MAX_PEERS_PER_ROOM = 25
+                await h6.send_json({"type": "make_host", "peerId": g6id})
+                newtok = (await recv_until(g6, "role_changed"))["hostToken"]
+                assert newtok and newtok != t6 and server.ROOMS[c6].host_token == newtok
+            print("[PASS] host transfer rotates the token; admit respects the room cap"); n += 1
+
+        # re-review SF5: private / loopback / link-local stream hosts refused
+        for u in ["rtmp://127.0.0.1:6379/x", "rtmp://localhost/x", "rtmp://169.254.169.254/x", "rtmp://192.168.0.3/x", "rtmp://10.1.2.3/x"]:
+            assert not server._public_rtmp_host(u), u
+        assert server._public_rtmp_host("rtmp://8.8.8.8/live")
+        print("[PASS] stream targets on private, loopback or link-local addresses refused"); n += 1
 
         # S6: only rtmp(s) network targets reach ffmpeg
         ok = ["rtmp://a.rtmp.youtube.com/live2/abcd-efgh-ijkl", "rtmps://live-api-s.facebook.com:443/rtmp/FB-1-0-AbC"]

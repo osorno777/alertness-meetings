@@ -973,6 +973,10 @@
           : (msg.reason === "host_sharing" ? "The host is sharing the screen." : msg.reason === "whiteboard_open" ? "The host's whiteboard is open." : "Only Host & Co-Hosts can share screen."));
         break;
 
+      case "admit_blocked":
+        toast(state.brand === "bh" ? "La sala está llena (máximo 25 personas)." : "The meeting is full (25 people maximum).");
+        break;
+
       case "force_stop_share":
         if (state.sharing) await toggleScreenShare(true);
         toast(state.brand === "bh" ? `Pantalla detenida por ${msg.by}` : `Screen share stopped by ${msg.by}`);
@@ -1238,11 +1242,10 @@
       tile = document.createElement("div");
       tile.className = "video-tile" + (peer.peerId === state.myPeerId ? " local" : "");
       tile.dataset.peer = peer.peerId;
-      tile.innerHTML = `
+    tile.innerHTML = `
         <video autoplay playsinline ${peer.peerId === state.myPeerId ? "muted" : ""}></video>
         <div class="tile-placeholder hidden">
-          <div class="avatar-circle">${escapeHtml(initials(peer.name))}</div>
-          <div class="muted">${escapeHtml(peer.name)}</div>
+          <div class="tile-off-name">${escapeHtml(peer.name)}</div>
         </div>
         <div class="tile-actions">
           <button class="tile-btn" data-act="pin" title="Spotlight">📌</button>
@@ -1272,15 +1275,14 @@
     tile.classList.toggle("has-vbg", Boolean(peer.vbg && peer.vbg !== "none") || (peer.peerId === state.myPeerId && state.vbgMode !== "none"));
     const showPlaceholder = Boolean(peer.videoOff);
     tile.querySelector(".tile-placeholder").classList.toggle("hidden", !showPlaceholder);
-    tile.querySelector(".tile-placeholder .avatar-circle").textContent = initials(peer.name);
-    tile.querySelector(".tile-placeholder .muted").textContent = peer.name;
+    const offNm = tile.querySelector(".tile-placeholder .tile-off-name");
+    if (offNm) offNm.textContent = peer.name;
     const renameBtn = tile.querySelector('[data-act="rename"]');
     renameBtn.classList.toggle("hidden", peer.peerId !== state.myPeerId && !isModerator());
 
     const badges = [
-      peer.muted ? "🔇" : "",
+      peer.muted ? `<span class="tile-mic-off">🔇</span>` : "",
       peer.handRaised ? "✋" : "",
-      peer.sharing ? "🖥️" : "",
       escapeHtml(peer.name),
       peer.peerId === state.myPeerId ? `(${tr("you")})` : "",
       peer.isHost ? `★` : (peer.isCoHost ? `☆` : ""),
@@ -1336,6 +1338,8 @@
     wrap.classList.toggle("gallery-mode", !useTopStrip);
     $("btnStripLeft").classList.toggle("hidden", !useTopStrip);
     $("btnStripRight").classList.toggle("hidden", !useTopStrip);
+    $("stripResizer").classList.toggle("hidden", !useTopStrip);
+    $("topSharePill").classList.toggle("hidden", !hasScreen);
 
     scrStage.classList.toggle("hidden", !hasScreen);
     wbStage.classList.toggle("hidden", !wbOpen || hasScreen);
@@ -1345,13 +1349,14 @@
       const sharer = state.peers.get(activeSharerId);
       const sname = sharer ? sharer.name : "Presenter";
       $("screenShareBannerText").textContent = state.brand === "bh"
-        ? `🖥️ Viendo pantalla de ${sname}`
-        : `🖥️ Viewing ${sname}'s Screen`;
+        ? `Pantalla de ${sname}`
+        : `${sname}'s screen`;
       const sv = $("screenShareVideo");
       sv.muted = activeSharerId === state.myPeerId;
       if (sv.srcObject !== activeScrStream) sv.srcObject = activeScrStream;
-      // Put ALL presenter & participant webcams in the TOP scrolling strip!
+      // Put ALL presenter & participant webcams in the centered TOP scrolling strip!
       allTiles.forEach((t) => grid.appendChild(t));
+      if (window.WhiteboardEngine.isOverlayActive()) requestAnimationFrame(() => window.WhiteboardEngine.resize());
     } else if (wbOpen) {
       allTiles.forEach((t) => grid.appendChild(t));
       requestAnimationFrame(() => window.WhiteboardEngine.resize());
@@ -1531,13 +1536,18 @@
     $("btnReclaimHost").classList.toggle("hidden", !(state.hostAuthed && !state.isHost));
   }
 
+  const SVG_MIC_ON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8"/></svg>';
+  const SVG_MIC_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8M3 3l18 18"/></svg>';
+  const SVG_CAM_ON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="6" width="14" height="12" rx="2.5"/><path d="m16 10 6-3v10l-6-3Z"/></svg>';
+  const SVG_CAM_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="6" width="14" height="12" rx="2.5"/><path d="m16 10 6-3v10l-6-3ZM2 2l20 20"/></svg>';
+
   function updateCallLabels() {
     $("btnMic").classList.toggle("off", state.muted);
-    $("icoMic").textContent = state.muted ? "🔇" : "🎙️";
+    $("icoMic").innerHTML = state.muted ? SVG_MIC_OFF : SVG_MIC_ON;
     $("lblMic").textContent = state.muted ? tr("unmute") : tr("mute");
 
     $("btnCam").classList.toggle("off", state.videoOff);
-    $("icoCam").textContent = state.videoOff ? "🚫" : "📷";
+    $("icoCam").innerHTML = state.videoOff ? SVG_CAM_OFF : SVG_CAM_ON;
     $("lblCam").textContent = state.videoOff ? tr("start_video") : tr("stop_video");
 
     $("btnShare").classList.toggle("active-on", state.sharing);
@@ -1652,18 +1662,40 @@
 
     if (!state.compRaf) {
       const draw = () => {
-        ctx.fillStyle = "#0b111c";
+        ctx.fillStyle = "#0d0d0f";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         const scrVid = $("screenShareVideo");
         const scrStageVisible = !$("screenShareStage").classList.contains("hidden") && scrVid && scrVid.readyState >= 2 && scrVid.videoWidth > 0;
         const wbOpen = window.WhiteboardEngine.isOpen() && !$("whiteboardStage").classList.contains("hidden");
         const vids = [...document.querySelectorAll("#callView .video-tile video")].filter((v) => v.readyState >= 2 && v.videoWidth > 0);
-        if (scrStageVisible) {
-          ctx.drawImage(scrVid, 0, 0, canvas.width, canvas.height);
-          if (vids[0]) ctx.drawImage(vids[0], canvas.width - 252, 16, 236, 134);
-        } else if (wbOpen && window.WhiteboardEngine.getCanvas()) {
-          ctx.drawImage(window.WhiteboardEngine.getCanvas(), 0, 0, canvas.width, canvas.height);
-          if (vids[0]) ctx.drawImage(vids[0], canvas.width - 252, 16, 236, 134);
+        // Match Zoom BH.png broadcast layout: centered top strip of up to 4 active speakers + huge slide/whiteboard below
+        if (scrStageVisible || (wbOpen && window.WhiteboardEngine.getCanvas())) {
+          const topH = vids.length ? 132 : 0;
+          if (vids.length) {
+            const show = vids.slice(0, 4);
+            const tw = 216, th = 120, gap = 8;
+            const totalW = show.length * tw + (show.length - 1) * gap;
+            let sx = Math.max(8, (canvas.width - totalW) / 2);
+            for (const v of show) {
+              ctx.drawImage(v, sx, 6, tw, th);
+              sx += tw + gap;
+            }
+          }
+          const mainY = topH;
+          const mainH = canvas.height - mainY;
+          if (scrStageVisible) {
+            // Preserve aspect ratio centered on pure black
+            const vr = scrVid.videoWidth / Math.max(1, scrVid.videoHeight);
+            const cr = canvas.width / mainH;
+            let dw = canvas.width, dh = mainH, dx = 0, dy = mainY;
+            if (vr > cr) { dh = canvas.width / vr; dy = mainY + (mainH - dh) / 2; }
+            else { dw = mainH * vr; dx = (canvas.width - dw) / 2; }
+            ctx.drawImage(scrVid, dx, dy, dw, dh);
+            const ov = window.WhiteboardEngine.getOverlayCanvas();
+            if (window.WhiteboardEngine.isOverlayActive() && ov) ctx.drawImage(ov, dx, dy, dw, dh);
+          } else {
+            ctx.drawImage(window.WhiteboardEngine.getCanvas(), 0, mainY, canvas.width, mainH);
+          }
         } else if (vids.length === 0) {
           ctx.fillStyle = "#f3f6fb";
           ctx.font = "bold 38px Segoe UI, sans-serif";
@@ -2140,14 +2172,74 @@
       }
     }, { passive: false });
 
-    // Shared Screen controls
+    // Shared Screen controls + draggable top strip resizer + floating Annotate pen
     $("btnScreenFit").addEventListener("click", () => {
       $("screenShareVideo").closest(".screen-video-wrap").classList.toggle("fill-mode");
     });
     $("btnStopRemoteShare").addEventListener("click", () => sendWs({ type: "host_stop_share" }));
 
-    // Whiteboard toolbar controls
+    // Drag to resize top filmstrip height (88px..240px) like Zoom
+    (() => {
+      const handle = $("stripResizer");
+      let dragging = false;
+      handle.addEventListener("pointerdown", (e) => { dragging = true; e.preventDefault(); });
+      window.addEventListener("pointermove", (e) => {
+        if (!dragging) return;
+        const top = $("filmstripBar").getBoundingClientRect().top;
+        const h = Math.max(88, Math.min(240, Math.round(e.clientY - top)));
+        $("stageWrap").style.setProperty("--strip-h", `${h}px`);
+        window.WhiteboardEngine.resize();
+      });
+      window.addEventListener("pointerup", () => { dragging = false; });
+    })();
+
+    // Whiteboard toolbar + Floating Annotate-on-Screen overlay
     window.WhiteboardEngine.init($("wbCanvas"), sendWs, () => isModerator() || window.WhiteboardEngine.isAllowAll());
+    window.WhiteboardEngine.attachOverlay($("screenAnnotCanvas"));
+    $("btnFloatAnnotate").addEventListener("click", () => {
+      const next = !window.WhiteboardEngine.isOverlayActive();
+      window.WhiteboardEngine.setOverlayActive(next);
+      $("btnFloatAnnotate").classList.toggle("active", next);
+      $("screenAnnotCanvas").classList.toggle("hidden", !next);
+      $("screenAnnotBar").classList.toggle("hidden", !next);
+      if (next) window.WhiteboardEngine.setColor("#fde047");
+    });
+    $("btnAnnotClear").addEventListener("click", () => sendWs({ type: "wb_clear", scope: isModerator() ? "all" : "mine" }));
+
+    // Real-time Active Speaker green-border detection (local mic + remote peers every 180ms)
+    let _spkAudioCtx = null;
+    const _analysers = new Map();
+    setInterval(() => {
+      if ($("callView").classList.contains("hidden")) return;
+      try {
+        if (!_spkAudioCtx) _spkAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const checkStream = (pid, stream, muted) => {
+          const tile = document.querySelector(`.video-tile[data-peer="${pid}"]`);
+          if (!tile) return;
+          if (muted || !stream || !stream.getAudioTracks().length) { tile.classList.remove("speaking"); return; }
+          const track = stream.getAudioTracks()[0];
+          let entry = _analysers.get(pid);
+          if (!entry || entry.trackId !== track.id) {
+            const src = _spkAudioCtx.createMediaStreamSource(new MediaStream([track]));
+            const an = _spkAudioCtx.createAnalyser();
+            an.fftSize = 256;
+            src.connect(an);
+            entry = { trackId: track.id, an, buf: new Uint8Array(an.fftSize) };
+            _analysers.set(pid, entry);
+          }
+          entry.an.getByteTimeDomainData(entry.buf);
+          let sum = 0;
+          for (let i = 0; i < entry.buf.length; i++) { const d = (entry.buf[i] - 128) / 128; sum += d * d; }
+          const rms = Math.sqrt(sum / entry.buf.length);
+          tile.classList.toggle("speaking", rms > 0.035);
+        };
+        if (state.myPeerId) checkStream(state.myPeerId, state.localStream, state.muted);
+        for (const [pid, ms] of state.streams.entries()) {
+          const p = state.peers.get(pid);
+          checkStream(pid, ms, Boolean(p && p.muted));
+        }
+      } catch (_) {}
+    }, 180);
     $("btnWhiteboard").addEventListener("click", toggleWhiteboard);
     $("btnWbUndo").addEventListener("click", () => sendWs({ type: "wb_undo" }));
     $("btnWbClearMine").addEventListener("click", () => sendWs({ type: "wb_clear", scope: "mine" }));
