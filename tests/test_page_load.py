@@ -52,7 +52,10 @@ def load(b, url: str, want_brand: str | None) -> bool:
     ctx = b.new_context(permissions=["camera", "microphone"])
     pg = ctx.new_page(); errs: list[str] = []
     pg.on("pageerror", lambda e: errs.append("pageerror: " + str(e)[:300]))
-    pg.on("console", lambda m: errs.append(f"console.error: {m.text[:300]}") if m.type == "error" else None)
+    # Cloudflare injects its Web Analytics beacon into proxied pages; our CSP blocks it on purpose (no third-party
+    # tracking, see PRIVACY.md), so that one violation is expected and not an app error.
+    pg.on("console", lambda m: errs.append(f"console.error: {m.text[:300]}")
+          if m.type == "error" and "static.cloudflareinsights.com" not in m.text else None)
     pg.goto(url, wait_until="load", timeout=60000)
     pg.wait_for_timeout(3000)
     missing = pg.evaluate("ids => ids.filter(i => !document.getElementById(i))", APP_IDS)
