@@ -1202,6 +1202,11 @@ async def serve() -> None:
     await runner.setup()
 
     await web.TCPSite(runner, BIND_HOST, HTTP_PORT).start()
+    if BIND_HOST == "127.0.0.1":
+        try:
+            await web.TCPSite(runner, "::1", HTTP_PORT).start()
+        except OSError:
+            pass
     print(f"[meetings v2.1] HTTP  -> http://{BIND_HOST}:{HTTP_PORT}  (auth={ADMIN_PASSWORD_SOURCE}, ffmpeg={MP.find_ffmpeg() or 'missing'})", flush=True)
     print(f"                BH    -> http://localhost:{HTTP_PORT}/?brand=bh", flush=True)
     print(f"                Alert -> http://localhost:{HTTP_PORT}/?brand=alertness", flush=True)
