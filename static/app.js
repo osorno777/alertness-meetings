@@ -18,6 +18,14 @@
       icon: "/static/icon-alertness-192.png",
       theme: "#081320",
     },
+    ab: {
+      id: "ab", lang: "en", crest: "AB",
+      title: "Alertness Books Meetings",
+      sub: "Author Talks, Readings & Book Studies",
+      defaultRoomTitle: "Alertness Books Meeting",
+      icon: "/static/icon-alertness-192.png",
+      theme: "#1a1208",
+    },
   };
 
   const I18N = {
@@ -106,6 +114,10 @@
       host_login_title: "Acceso de Anfitrión", host_login_pw: "Contraseña de Anfitrión",
       host_login_sub: "Ingresa la contraseña de anfitrión (MEETINGS_ADMIN_PASSWORD o .admin_secret) para iniciar salas, editar horarios, ver grabaciones o configurar transmisiones. Los invitados que entran con enlace no necesitan iniciar sesión.",
       sign_in: "Entrar",
+      lbl_site_pw: "Contraseña de ingreso",
+      site_pw_needed: "Escribe la contraseña de ingreso de la reunión.",
+      site_pw_bad: "Contraseña de ingreso incorrecta.",
+      site_pw_wait: "Demasiados intentos. Espera un minuto y vuelve a intentar.",
       days_short: ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"],
     },
     en: {
@@ -193,6 +205,10 @@
       host_login_title: "Host Admin Sign-In", host_login_pw: "Host Admin Password",
       host_login_sub: "Enter the Host Admin password (MEETINGS_ADMIN_PASSWORD in .env or .admin_secret) to start meetings, edit schedules, view recordings, or change streaming settings. Guests joining a link do not need to sign in.",
       sign_in: "Sign In",
+      lbl_site_pw: "Entry password",
+      site_pw_needed: "Enter the meeting's entry password.",
+      site_pw_bad: "Wrong entry password.",
+      site_pw_wait: "Too many tries. Please wait a minute and try again.",
       days_short: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
     },
   };
@@ -349,7 +365,7 @@
   // ==================== BRANDING & NAVIGATION ====================
 
   function applyBrand(brandId, pushUrl = true) {
-    state.brand = BRANDS[brandId] ? brandId : "alertness";
+    state.brand = BRANDS[brandId] ? brandId : (state.siteBrand || "alertness");
     const b = BRANDS[state.brand];
     document.documentElement.dataset.brand = b.id;
     document.documentElement.lang = b.lang;
@@ -366,6 +382,8 @@
 
     $("btnBrandBH").classList.toggle("active", b.id === "bh");
     $("btnBrandAlert").classList.toggle("active", b.id === "alertness");
+    $("btnBrandAB").classList.toggle("active", b.id === "ab");
+    updateSitePwField();
 
     document.querySelectorAll("[data-i18n]").forEach((el) => {
       const val = tr(el.dataset.i18n);
@@ -376,7 +394,7 @@
       const idx = Number(btn.dataset.day);
       if (days[idx]) btn.textContent = days[idx];
     });
-    if (!$("inpTitle").value.trim() || $("inpTitle").value === BRANDS.bh.defaultRoomTitle || $("inpTitle").value === BRANDS.alertness.defaultRoomTitle) {
+    if (!$("inpTitle").value.trim() || Object.values(BRANDS).some((x) => $("inpTitle").value === x.defaultRoomTitle)) {
       $("inpTitle").value = b.defaultRoomTitle;
     }
     const rememberedName = loadSavedDisplayName(b.id);
@@ -389,12 +407,28 @@
     renderSchedules();
     updateCallLabels();
     updateHostAuthButton();
-    try { localStorage.setItem("meetings_brand", b.id); } catch (_) {}
     if (pushUrl) {
+      // On its own site a brand needs no ?brand= (meet.bautistashistoricos.com/ is already BH).
       const u = new URL(window.location.href);
-      u.searchParams.set("brand", b.id);
+      if (b.id === state.siteBrand) u.searchParams.delete("brand"); else u.searchParams.set("brand", b.id);
       history.replaceState(null, "", u.toString());
     }
+  }
+
+  // Guest entry password (per room brand, checked on the server; John 29 Nov 2026). Hosts never see the field.
+  function updateSitePwField() {
+    const fld = $("fldSitePw");
+    if (!fld) return;
+    const need = !state.hostAuthed && Boolean(state.guestPwRequired && state.guestPwRequired[state.brand]);
+    fld.classList.toggle("hidden", !need && !state.sitePwAsked);
+    const sw = document.querySelector(".brand-switch");
+    if (sw) sw.classList.toggle("hidden", !state.hostAuthed);  // only a logged-in host switches AAI | AB | BH
+  }
+
+  function currentSitePw() {
+    const v = ($("inpSitePw") && $("inpSitePw").value || "").trim();
+    try { if (v) sessionStorage.setItem("meetings_site_pw", v); } catch (_) {}
+    return v;
   }
 
   function updateDownloadLinks() {
@@ -413,6 +447,7 @@
     btn.textContent = state.hostAuthed ? tr("host_logged_in") : tr("host_login_btn");
     btn.classList.toggle("btn-secondary", state.hostAuthed);
     btn.classList.toggle("btn-ghost", !state.hostAuthed);
+    updateSitePwField();
   }
 
   async function refreshAuthStatus() {
@@ -1098,6 +1133,7 @@
         name: joinCfg.name,
         title: joinCfg.title,
         passcode: joinCfg.passcode,
+        sitePassword: currentSitePw(),
         waitingRoom: joinCfg.waitingRoom,
         hostToken: joinCfg.hostToken,
         muted: state.muted,
@@ -1121,6 +1157,15 @@
   async function handleWsMessage(msg) {
     switch (msg.type) {
       case "error":
+        if (msg.code === "site_password_required" || msg.code === "bad_site_password" || msg.code === "site_password_wait") {
+          state.sitePwAsked = true;
+          updateSitePwField();
+          $("lobbyError").textContent = tr(msg.code === "site_password_wait" ? "site_pw_wait" : msg.code === "bad_site_password" ? "site_pw_bad" : "site_pw_needed");
+          $("lobbyError").classList.remove("hidden");
+          if (state.ws) state.ws.close();
+          $("inpSitePw")?.focus();
+          break;
+        }
         $("lobbyError").textContent = msg.code === "room_locked"
           ? (state.brand === "bh" ? "Esta reunión está bloqueada por el anfitrión." : "This meeting is locked by the host.")
           : msg.code === "room_not_found"
@@ -3120,8 +3165,18 @@
     });
 
     const params = new URLSearchParams(window.location.search);
-    const savedBrand = (() => { try { return localStorage.getItem("meetings_brand"); } catch (_) { return null; } })();
-    const initBrand = params.get("brand") || savedBrand || "alertness";
+    // The site (web address) decides the brand; ?brand= still works as an override for old links.
+    try {
+      const site = await (await fetch("/api/site")).json();
+      state.siteBrand = BRANDS[site.siteBrand] ? site.siteBrand : "alertness";
+      state.guestPwRequired = site.guestPasswordRequired || {};
+    } catch (_) {
+      state.siteBrand = "alertness";
+      state.guestPwRequired = {};
+    }
+    try { const pw = sessionStorage.getItem("meetings_site_pw"); if (pw) $("inpSitePw").value = pw; } catch (_) {}
+    const qb = (params.get("brand") || "").toLowerCase();
+    const initBrand = BRANDS[qb === "aai" ? "alertness" : qb] ? (qb === "aai" ? "alertness" : qb) : state.siteBrand;
     const initRoom = params.get("room") || "";
     const savedName = (() => { try { return localStorage.getItem("meetings_name"); } catch (_) { return ""; } })();
     if (savedName) $("inpName").value = savedName;

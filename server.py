@@ -44,7 +44,49 @@ HTTP_PORT = int(MP.read_dotenv_val("MEETINGS_HTTP_PORT") or "8765")
 HTTPS_PORT = int(MP.read_dotenv_val("MEETINGS_HTTPS_PORT") or "8766")
 BIND_HOST = MP.read_dotenv_val("MEETINGS_HOST") or "127.0.0.1"
 ENABLE_LAN_HTTPS = (BIND_HOST in ("0.0.0.0", "::")) or (MP.read_dotenv_val("MEETINGS_ENABLE_LAN_HTTPS") == "1")
-VALID_BRANDS = {"bh", "alertness"}
+VALID_BRANDS = {"bh", "alertness", "ab"}  # alertness = AAI (Alertness AI), ab = Alertness Books, bh = Bautistas Historicos
+
+# --- Three public sites (John, 29 Nov 2026): the Host header picks the brand ---------------------------------
+# request.host only (cloudflared passes the original Host); X-Forwarded-Host is never used for this.
+_DEFAULT_HOST_BRANDS = "meet.alertnessai.com:alertness,meet.alertnessbooks.com:ab,meet.bautistashistoricos.com:bh"
+
+
+def _parse_host_brands(raw: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for part in (raw or "").split(","):
+        if ":" in part:
+            h, b = part.rsplit(":", 1)
+            b = {"aai": "alertness"}.get(b.strip().lower(), b.strip().lower())
+            if h.strip() and b in VALID_BRANDS:
+                out[h.strip().lower()] = b
+    return out
+
+
+HOST_BRANDS = _parse_host_brands(MP.read_dotenv_val("MEETINGS_HOST_BRANDS") or _DEFAULT_HOST_BRANDS)
+
+# Guest entry passwords per ROOM brand (simple anti-spam, John's choice). Values ONLY from .env; empty = none.
+GUEST_PASSWORDS = {
+    "bh": (MP.read_dotenv_val("MEETINGS_GUEST_PASSWORD_BH") or "").strip(),
+    "ab": (MP.read_dotenv_val("MEETINGS_GUEST_PASSWORD_AB") or "").strip(),
+    "alertness": (MP.read_dotenv_val("MEETINGS_GUEST_PASSWORD_AAI") or "").strip(),
+}
+
+
+GUEST_PW_MAX_TRIES = 10      # wrong guest entry passwords per address and brand ...
+GUEST_PW_WINDOW_SEC = 60.0   # ... within this many seconds, then a short cool-down (no long lockout)
+
+
+def site_brand(request) -> str:
+    """Brand of the site the visitor opened (meet.bautistashistoricos.com -> bh, ...); unknown hosts -> alertness."""
+    host = (request.host or "").split(":")[0].strip().lower()
+    return HOST_BRANDS.get(host, "alertness")
+
+
+def brand_or_site(raw, request) -> str:
+    """An explicit valid ?brand= wins; otherwise the site's brand."""
+    b = str(raw or "").strip().lower()
+    b = {"aai": "alertness"}.get(b, b)
+    return b if b in VALID_BRANDS else site_brand(request)
 SESSION_COOKIE = "meetings_host_session"
 TRUST_PROXY = MP.read_dotenv_val("MEETINGS_TRUST_PROXY") == "1"
 SESSION_TTL_SEC = 12 * 3600
@@ -348,7 +390,7 @@ DEFAULT_SCHEDULES = [
         "time": "10:30",
         "durationMin": 90,
         "waitingRoom": True,
-        "passcode": "BH2027",
+        "passcode": "",  # entry protection = MEETINGS_GUEST_PASSWORD_BH in .env (never in the public repo)
         "autoRecord": True,
         "notes": "Domingo 10:30 (Hora de Chile) — Horario fijo de ministerio.php.",
     },
@@ -363,7 +405,7 @@ DEFAULT_SCHEDULES = [
         "time": "18:30",
         "durationMin": 90,
         "waitingRoom": True,
-        "passcode": "BH2027",
+        "passcode": "",  # entry protection = MEETINGS_GUEST_PASSWORD_BH in .env (never in the public repo)
         "autoRecord": True,
         "notes": "Domingo 18:30 (Hora de Chile) — Horario fijo de ministerio.php.",
     },
@@ -378,7 +420,7 @@ DEFAULT_SCHEDULES = [
         "time": "21:05",
         "durationMin": 75,
         "waitingRoom": True,
-        "passcode": "BH2027",
+        "passcode": "",  # entry protection = MEETINGS_GUEST_PASSWORD_BH in .env (never in the public repo)
         "autoRecord": True,
         "notes": "Martes 21:05 (Hora de Chile) — Horario fijo de ministerio.php.",
     },
@@ -393,7 +435,7 @@ DEFAULT_SCHEDULES = [
         "time": "21:00",
         "durationMin": 60,
         "waitingRoom": True,
-        "passcode": "BH2027",
+        "passcode": "",  # entry protection = MEETINGS_GUEST_PASSWORD_BH in .env (never in the public repo)
         "autoRecord": True,
         "notes": "Viernes y Sábado 21:00 (Hora de Chile) — Clases de Discipulado.",
     },
@@ -640,15 +682,13 @@ async def handle_sw(request: web.Request) -> web.StreamResponse:
 
 
 async def handle_manifest(request: web.Request) -> web.Response:
-    brand = request.query.get("brand", "alertness").lower()
-    if brand not in VALID_BRANDS:
-        brand = "alertness"
+    brand = brand_or_site(request.query.get("brand"), request)
     if brand == "bh":
         manifest = {
             "name": "Reuniones Bautistas Históricos",
             "short_name": "Reuniones BH",
             "description": "Videoconferencias, predicaciones y estudios bíblicos de Bautistas Históricos.",
-            "start_url": "/?brand=bh",
+            "start_url": "/" if site_brand(request) == "bh" else "/?brand=bh",
             "display": "standalone",
             "background_color": "#0c1726",
             "theme_color": "#0c1726",
@@ -657,12 +697,26 @@ async def handle_manifest(request: web.Request) -> web.Response:
                 {"src": "/static/icon-bh-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
             ],
         }
+    elif brand == "ab":
+        manifest = {
+            "name": "Alertness Books Meetings",
+            "short_name": "AB Meetings",
+            "description": "Author talks, readings and video meetings by Alertness Books.",
+            "start_url": "/" if site_brand(request) == "ab" else "/?brand=ab",
+            "display": "standalone",
+            "background_color": "#1a1208",
+            "theme_color": "#1a1208",
+            "icons": [
+                {"src": "/static/icon-alertness-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+                {"src": "/static/icon-alertness-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
+            ],
+        }
     else:
         manifest = {
             "name": "Alertness Meetings",
             "short_name": "Alertness",
             "description": "HD video meetings, screen sharing, recording, and live streaming by Alertness AI.",
-            "start_url": "/?brand=alertness",
+            "start_url": "/" if site_brand(request) == "alertness" else "/?brand=alertness",
             "display": "standalone",
             "background_color": "#081320",
             "theme_color": "#081320",
@@ -688,8 +742,16 @@ async def handle_room_redirect(request: web.Request) -> web.StreamResponse:
     code = clean_code(request.match_info.get("code", ""))
     brand = request.query.get("brand", "")
     if brand not in VALID_BRANDS:
-        brand = ROOMS[code].brand if code in ROOMS else "alertness"
+        brand = ROOMS[code].brand if code in ROOMS else site_brand(request)
     raise web.HTTPFound(f"/?room={code}&brand={brand}")
+
+
+async def handle_site(request: web.Request) -> web.Response:
+    """Which site this is, and which room brands ask guests for an entry password (never the passwords)."""
+    return web.json_response({
+        "siteBrand": site_brand(request),
+        "guestPasswordRequired": {b: bool(pw) for b, pw in GUEST_PASSWORDS.items()},
+    })
 
 
 async def handle_health(request: web.Request) -> web.Response:
@@ -698,7 +760,7 @@ async def handle_health(request: web.Request) -> web.Response:
         "ok": True,
         "version": "2.3",
         "service": "Reuniones Bautistas Históricos / Alertness Meetings",
-        "brands": ["bh", "alertness"],
+        "brands": ["bh", "alertness", "ab"],
         "bindHost": BIND_HOST,
         "lanIp": None if TRUST_PROXY else LAN_IP,  # do not publish the private LAN address behind a public proxy
         "httpUrl": f"http://localhost:{HTTP_PORT}",
@@ -854,10 +916,8 @@ async def handle_create_room(request: web.Request) -> web.Response:
         data = await request.json()
     except Exception:
         data = {}
-    brand = str(data.get("brand", "alertness")).strip().lower()
-    if brand not in VALID_BRANDS:
-        brand = "alertness"
-    default_title = "Reunión Bautista Histórica" if brand == "bh" else "Alertness Meeting"
+    brand = brand_or_site(data.get("brand"), request)
+    default_title = {"bh": "Reunión Bautista Histórica", "ab": "Alertness Books Meeting"}.get(brand, "Alertness Meeting")
     title = str(data.get("title") or "").strip()[:80] or default_title
     code = clean_code(str(data.get("code") or "")) or gen_room_code()
     if code in ROOMS and ROOMS[code].peers:
@@ -894,9 +954,7 @@ async def handle_get_schedules(request: web.Request) -> web.Response:
 async def handle_save_schedule(request: web.Request) -> web.Response:
     require_host(request)
     data = await request.json()
-    brand = str(data.get("brand", "alertness")).strip().lower()
-    if brand not in VALID_BRANDS:
-        brand = "alertness"
+    brand = brand_or_site(data.get("brand"), request)
     sid = clean_code(str(data.get("id") or "")) or ("sch-" + secrets.token_hex(4))
     code = clean_code(str(data.get("code") or "")) or gen_room_code()
     days = [int(d) for d in (data.get("days") or []) if str(d).isdigit() and 0 <= int(d) <= 6]
@@ -1154,14 +1212,12 @@ async def handle_ivoox_rss(request: web.Request) -> web.Response:
 
 async def handle_download_client(request: web.Request) -> web.Response:
     platform_id = request.match_info.get("platform", "windows").lower()
-    brand = request.query.get("brand", "alertness").lower()
-    if brand not in VALID_BRANDS:
-        brand = "alertness"
+    brand = brand_or_site(request.query.get("brand"), request)
     room = clean_code(request.query.get("room", ""))
     origin = request_origin(request)
     url = f"{origin}/?brand={brand}" + (f"&room={room}" if room else "")
-    app_name = "Reuniones Bautistas Historicos" if brand == "bh" else "Alertness Meetings"
-    slug = "Reuniones-BH" if brand == "bh" else "Alertness-Meetings"
+    app_name = {"bh": "Reuniones Bautistas Historicos", "ab": "Alertness Books Meetings"}.get(brand, "Alertness Meetings")
+    slug = {"bh": "Reuniones-BH", "ab": "Alertness-Books-Meetings"}.get(brand, "Alertness-Meetings")
 
     if platform_id == "windows":
         body = (
@@ -1443,9 +1499,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
 
             if mtype == "join":
                 code = clean_code(str(data.get("room") or "")) or gen_room_code()
-                brand = str(data.get("brand") or "alertness").strip().lower()
-                if brand not in VALID_BRANDS:
-                    brand = "alertness"
+                brand = brand_or_site(data.get("brand"), request)
                 name = str(data.get("name") or "").strip()[:50] or ("Invitado" if brand == "bh" else "Guest")
                 passcode = str(data.get("passcode") or "").strip()
                 host_token = str(data.get("hostToken") or "").strip()
@@ -1459,7 +1513,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                         continue
                     room = Room(
                         code=code,
-                        title=title or ("Reunión Bautista Histórica" if brand == "bh" else "Alertness Meeting"),
+                        title=title or {"bh": "Reunión Bautista Histórica", "ab": "Alertness Books Meeting"}.get(brand, "Alertness Meeting"),
                         brand=brand,
                         passcode=passcode,
                         waiting_room=bool(data.get("waitingRoom", True)),
@@ -1471,6 +1525,28 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     if room.locked:
                         await send_json(ws, {"type": "error", "code": "room_locked"})
                         continue
+                    # Guest entry password of the ROOM's brand (BH rooms: the BH one; AAI/AB rooms: theirs). From .env only.
+                    gpw = GUEST_PASSWORDS.get(room.brand, "")
+                    if gpw:
+                        # John 29 Nov: "We want people to come to church. We just do not want to be spammed."
+                        # Gentle: 10 wrong tries from one address within 60 s -> wait until the oldest is 60 s old
+                        # (a short cool-down, never a ban). Spam control is the host's (waiting room, remove, caps).
+                        gkey = f"guestpw:{ip}:{room.brand}"
+                        now = time.time()
+                        _LOGIN_FAILS[gkey] = [t for t in _LOGIN_FAILS[gkey] if now - t < GUEST_PW_WINDOW_SEC]
+                        if len(_LOGIN_FAILS[gkey]) >= GUEST_PW_MAX_TRIES:
+                            wait = int(GUEST_PW_WINDOW_SEC - (now - _LOGIN_FAILS[gkey][0])) + 1
+                            await send_json(ws, {"type": "error", "code": "site_password_wait", "retryAfter": max(1, wait)})
+                            continue
+                        given = str(data.get("sitePassword") or "").strip()
+                        if not given:
+                            await send_json(ws, {"type": "error", "code": "site_password_required", "brand": room.brand})
+                            continue
+                        if not secrets.compare_digest(_b(given), _b(gpw)):
+                            _LOGIN_FAILS[gkey].append(now)
+                            await send_json(ws, {"type": "error", "code": "bad_site_password", "brand": room.brand})
+                            continue
+                        _LOGIN_FAILS.pop(gkey, None)
                     if room.passcode:
                         fkey = f"passcode:{ip}:{code}"
                         now = time.time()
@@ -1929,7 +2005,8 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     await broadcast(current_room, {"type": "wb_state", "whiteboard": current_room.wb_state()})
                 if "chatPolicy" in data and str(data["chatPolicy"]) in VALID_CHAT_POLICIES:
                     current_room.chat_policy = str(data["chatPolicy"])
-                if "brand" in data and str(data["brand"]) in VALID_BRANDS:
+                # Brand decides which guest entry password applies: only the logged-in host (cookie) may change it.
+                if "brand" in data and str(data["brand"]) in VALID_BRANDS and ws_authed_host:
                     current_room.brand = str(data["brand"])
                 if "title" in data:
                     t = str(data["title"]).strip()[:80]
@@ -2124,6 +2201,8 @@ def create_app() -> web.Application:
     app.router.add_get("/bh", handle_brand_redirect("bh"))
     app.router.add_get("/reuniones", handle_brand_redirect("bh"))
     app.router.add_get("/alertness", handle_brand_redirect("alertness"))
+    app.router.add_get("/ab", handle_brand_redirect("ab"))
+    app.router.add_get("/api/site", handle_site)
     app.router.add_get("/room/{code}", handle_room_redirect)
     app.router.add_get("/download/{platform}", handle_download_client)
     app.router.add_get("/feed/ivoox.xml", handle_ivoox_rss)

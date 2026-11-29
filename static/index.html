@@ -32,12 +32,15 @@
 
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         <button id="btnHostAuth" class="btn btn-ghost btn-xs" type="button" data-i18n="host_login_btn">🔒 Host Login</button>
-        <div class="brand-switch" role="group" aria-label="Brand selector">
+        <div class="brand-switch hidden" role="group" aria-label="Brand selector (host only)">
           <button id="btnBrandBH" class="switch-btn" type="button" data-brand-pick="bh">
-            <span class="dot dot-bh"></span><span>Bautistas Históricos</span>
+            <span class="dot dot-bh"></span><span>BH</span>
           </button>
           <button id="btnBrandAlert" class="switch-btn" type="button" data-brand-pick="alertness">
-            <span class="dot dot-alert"></span><span>Alertness Meetings</span>
+            <span class="dot dot-alert"></span><span>AAI</span>
+          </button>
+          <button id="btnBrandAB" class="switch-btn" type="button" data-brand-pick="ab">
+            <span class="dot dot-alert"></span><span>AB</span>
           </button>
         </div>
       </div>
@@ -129,6 +132,10 @@
                   <label class="field">
                     <span data-i18n="lbl_passcode">Passcode (optional)</span>
                     <input id="inpPasscode" type="text" maxlength="32" />
+                  </label>
+                  <label class="field hidden" id="fldSitePw">
+                    <span data-i18n="lbl_site_pw">Entry password</span>
+                    <input id="inpSitePw" type="password" maxlength="64" autocomplete="off" />
                   </label>
                   <div class="admit-mode-box">
                     <span class="admit-lbl" data-i18n="lbl_admission">Admission Mode:</span>
