@@ -169,7 +169,7 @@
   const state = {
     brand: "alertness",
     tab: "home",
-    waitingRoomMode: false,
+    waitingRoomMode: true,  // public internet: Waiting Room by default; the host can choose Admit Directly
     rawStream: null,       // raw getUserMedia camera+mic
     localStream: null,     // active outgoing stream (audio + possibly VBG-processed video)
     screenStream: null,
@@ -887,6 +887,10 @@
           ? (state.brand === "bh" ? "Esta reunión está bloqueada por el anfitrión." : "This meeting is locked by the host.")
           : msg.code === "room_not_found"
           ? (state.brand === "bh" ? "El anfitrión aún no ha iniciado esta sala." : "The host has not started this room yet.")
+          : msg.code === "room_full"
+          ? (state.brand === "bh" ? "La sala está llena." : "This meeting is full.")
+          : msg.code === "too_many_attempts"
+          ? (state.brand === "bh" ? "Demasiados intentos. Espera unos minutos." : "Too many attempts. Please wait a few minutes.")
           : (state.brand === "bh" ? "Clave incorrecta." : "Incorrect passcode.");
         $("lobbyError").classList.remove("hidden");
         if (state.ws) state.ws.close();
@@ -963,7 +967,10 @@
         break;
 
       case "share_blocked":
-        toast(state.brand === "bh" ? "Solo el anfitrión y coanfitriones pueden compartir pantalla." : "Only Host & Co-Hosts can share screen.");
+        if (state.sharing) await toggleScreenShare(true);  // the server refused: stop the local capture too
+        toast(state.brand === "bh"
+          ? (msg.reason === "host_sharing" ? "El anfitrión está compartiendo pantalla." : msg.reason === "whiteboard_open" ? "La pizarra del anfitrión está abierta." : "Solo el anfitrión y coanfitriones pueden compartir pantalla.")
+          : (msg.reason === "host_sharing" ? "The host is sharing the screen." : msg.reason === "whiteboard_open" ? "The host's whiteboard is open." : "Only Host & Co-Hosts can share screen."));
         break;
 
       case "force_stop_share":
@@ -1004,6 +1011,12 @@
         break;
 
       case "chat_blocked":
+        if (msg.reason === "rate_limited" || msg.reason === "recipient_left") {
+          toast(state.brand === "bh"
+            ? (msg.reason === "rate_limited" ? "Vas muy rápido: espera un momento." : "Esa persona ya salió; el mensaje no se envió.")
+            : (msg.reason === "rate_limited" ? "Slow down a little." : "That person has left; the message was not sent."));
+          break;
+        }
         toast(state.brand === "bh"
           ? (msg.reason === "disabled" ? "El chat está desactivado." : msg.reason === "hosts_only" ? "El chat solo permite mensajes al anfitrión o coanfitriones." : "Los mensajes privados entre miembros están desactivados.")
           : (msg.reason === "disabled" ? "Chat is disabled." : msg.reason === "hosts_only" ? "Chat is restricted to Host & Co-Hosts only." : "Private member-to-member DMs are disabled."));
