@@ -47,7 +47,7 @@ async def run_tests() -> None:
             async with aiohttp.ClientSession() as anon:
                 r = await anon.get(f"{base}/api/health")
                 h = await r.json()
-                assert r.status == 200 and h["ok"] and h["version"] == "2.1" and h["authRequired"] is True
+                assert r.status == 200 and h["ok"] and h["version"] == "2.2" and h["authRequired"] is True
                 assert r.headers.get("X-Content-Type-Options") == "nosniff"
                 assert r.headers.get("X-Frame-Options") == "SAMEORIGIN"
 
@@ -187,6 +187,110 @@ async def run_tests() -> None:
                     await wsh.send_json({"type": "host_end"})
                     assert (await wsg.receive_json())["type"] == "meeting_ended"
                 print("[PASS] 2-client WebSocket: Waiting Room -> Admit All -> Rename -> DM -> Reaction -> End")
+
+                # --- 6. 3-client Host + Co-Host + Member: Roles, Screen Share, Whiteboard, Chat Policies ---
+                async def recv_until(ws, want_type, limit=60):
+                    for _ in range(limit):
+                        m = await asyncio.wait_for(ws.receive_json(), timeout=3.0)
+                        if m.get("type") == want_type:
+                            return m
+                    raise AssertionError(f"Did not receive {want_type}")
+
+                rc2 = await (await host.post(f"{base}/api/rooms", json={
+                    "brand": "bh", "title": "Culto Completo", "waitingRoom": True,
+                })).json()
+                c2, htok2 = rc2["room"]["code"], rc2["hostToken"]
+
+                async with (
+                    host.ws_connect(f"{ws_base}/ws") as wsh,
+                    guest.ws_connect(f"{ws_base}/ws") as ws1,
+                    guest.ws_connect(f"{ws_base}/ws") as ws2,
+                ):
+                    await wsh.send_json({"type": "join", "room": c2, "brand": "bh", "name": "Pastor", "hostToken": htok2})
+                    hj2 = await recv_until(wsh, "joined")
+                    host_id = hj2["peerId"]
+
+                    # Guest 1 joins -> Waiting Room -> Host admits -> Host designates Guest 1 as Co-Host
+                    await ws1.send_json({"type": "join", "room": c2, "brand": "bh", "name": "Diacono"})
+                    gw1 = await recv_until(ws1, "waiting")
+                    g1_id = gw1["peerId"]
+                    await wsh.send_json({"type": "admit", "peerId": g1_id})
+                    await recv_until(ws1, "joined")
+
+                    await wsh.send_json({"type": "make_cohost", "peerId": g1_id})
+                    rc_msg = await recv_until(ws1, "role_changed")
+                    assert rc_msg["isCoHost"] is True and rc_msg["isHost"] is False
+
+                    # Guest 2 arrives -> Waiting Room -> CO-HOST receives waiting_queue and admits Guest 2!
+                    await ws2.send_json({"type": "join", "room": c2, "brand": "bh", "name": "Miembro"})
+                    gw2 = await recv_until(ws2, "waiting")
+                    g2_id = gw2["peerId"]
+                    wq_co = await recv_until(ws1, "waiting_queue")
+                    assert any(x["peerId"] == g2_id for x in wq_co["queue"])
+                    await ws1.send_json({"type": "admit", "peerId": g2_id})
+                    await recv_until(ws2, "joined")
+
+                    # Co-Host moderator controls: ask_unmute, stop_video, spotlight for everyone
+                    await ws1.send_json({"type": "host_ask_unmute", "peerId": g2_id})
+                    assert (await recv_until(ws2, "ask_unmute"))["by"] == "Diacono"
+                    await ws1.send_json({"type": "host_stop_video", "peerId": g2_id})
+                    assert (await recv_until(ws2, "force_stop_video"))["by"] == "Diacono"
+                    await ws1.send_json({"type": "host_spotlight", "peerId": host_id})
+                    ru_spot = await recv_until(ws2, "room_updated")
+                    assert ru_spot["room"]["spotlightId"] == host_id
+
+                    # Member-to-member DM under 'everyone' -> succeeds; under 'public_only' -> blocked!
+                    await ws2.send_json({"type": "chat", "to": g1_id, "text": "Hola diacono"})
+                    assert (await recv_until(ws1, "chat"))["message"]["text"] == "Hola diacono"
+                    await ws1.send_json({"type": "host_settings", "chatPolicy": "hosts_only"})
+                    await recv_until(ws2, "room_updated")
+                    await ws2.send_json({"type": "chat", "text": "Publico bloqueado"})
+                    assert (await recv_until(ws2, "chat_blocked"))["reason"] == "hosts_only"
+                    # Member can still DM Co-Host under hosts_only
+                    await ws2.send_json({"type": "chat", "to": g1_id, "text": "Solo a coanfitrion"})
+                    assert (await recv_until(ws1, "chat"))["message"]["text"] == "Solo a coanfitrion"
+
+                    # Screen share permission: hosts-only blocks Member, allows Co-Host
+                    await ws1.send_json({"type": "host_settings", "allowParticipantShare": False})
+                    await recv_until(ws2, "room_updated")
+                    await ws2.send_json({"type": "screen_share", "active": True, "streamId": "scr-bad"})
+                    assert (await recv_until(ws2, "share_blocked"))["reason"] == "hosts_only"
+                    await ws1.send_json({"type": "screen_share", "active": True, "streamId": "scr-cohost"})
+                    ss_evt = await recv_until(ws2, "screen_share")
+                    assert ss_evt["active"] is True and ss_evt["streamId"] == "scr-cohost" and ss_evt["room"]["screenSharerId"] == g1_id
+
+                    # Collaborative Whiteboard: Co-Host opens, draws stroke, toggles allowAll, Member draws, Clear All
+                    await ws1.send_json({"type": "wb_open"})
+                    wb1 = await recv_until(ws2, "wb_state")
+                    assert wb1["whiteboard"]["open"] is True and wb1["whiteboard"]["allowAll"] is False
+                    await ws1.send_json({"type": "wb_stroke", "stroke": {"id": "s1", "tool": "pen", "color": "#2563eb", "width": 3, "points": [[0.1, 0.1], [0.5, 0.5]]}})
+                    st_evt = await recv_until(ws2, "wb_stroke")
+                    assert st_evt["stroke"]["id"] == "s1"
+                    await ws1.send_json({"type": "wb_settings", "allowAll": True})
+                    wb2 = await recv_until(ws2, "wb_state")
+                    assert wb2["whiteboard"]["allowAll"] is True
+                    await ws2.send_json({"type": "wb_stroke", "stroke": {"id": "s2", "tool": "rect", "color": "#ef4444", "width": 4, "x1": 0.2, "y1": 0.2, "x2": 0.6, "y2": 0.6}})
+                    assert (await recv_until(ws1, "wb_stroke"))["stroke"]["id"] == "s2"
+                    await ws1.send_json({"type": "wb_clear", "scope": "all"})
+                    wb3 = await recv_until(ws2, "wb_state")
+                    assert wb3["whiteboard"]["strokes"] == []
+
+                    # Transfer Host -> Guest 1 becomes Host, Pastor becomes Co-Host; then Pastor reclaims Host
+                    await wsh.send_json({"type": "make_host", "peerId": g1_id})
+                    r_g1 = await recv_until(ws1, "role_changed")
+                    r_p = await recv_until(wsh, "role_changed")
+                    assert r_g1["isHost"] is True and r_p["isCoHost"] is True and r_p["isHost"] is False
+                    await wsh.send_json({"type": "reclaim_host"})
+                    r_back = await recv_until(wsh, "role_changed")
+                    assert r_back["isHost"] is True
+
+                    # Disconnect all -> verify room chat & whiteboard cleared immediately
+                    await wsh.close()
+                    await ws1.close()
+                    await ws2.close()
+                await asyncio.sleep(0.15)
+                assert server.ROOMS[c2].chat == [] and server.ROOMS[c2].wb_strokes == [] and server.ROOMS[c2].wb_open is False
+                print("[PASS] 3-client Zoom controls: Co-Host, Transfer/Reclaim Host, Screen Share, Whiteboard, Chat Policies, Immediate Empty Wipe")
         finally:
             await runner.cleanup()
             server.DB_FILE, MP.RECORDINGS_DIR, MP.INTEGRATIONS_FILE = orig_db, orig_rec_dir, orig_int

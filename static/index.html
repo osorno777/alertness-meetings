@@ -8,7 +8,7 @@
   <link id="manifestLink" rel="manifest" href="/manifest.webmanifest?brand=alertness" />
   <link id="iconLink" rel="icon" type="image/png" href="/static/icon-alertness-192.png" />
   <link id="appleIconLink" rel="apple-touch-icon" href="/static/icon-alertness-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261129c" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261129d" />
 </head>
 <body>
   <!-- ==================== WORKPLACE SHELL (HOME / SCHEDULE / RECORDINGS / STREAMING / DOWNLOAD) ==================== -->
@@ -464,8 +464,73 @@
     <!-- Main Video Stage + Collapsible Side Drawer -->
     <div class="call-main">
       <div id="stageWrap" class="stage-wrap gallery-mode">
+        <!-- Zoom-style Top Scrolling Video Strip (Presenter + Participants) when Sharing / Whiteboard / Speaker View -->
+        <div id="filmstripBar" class="filmstrip-bar">
+          <button id="btnStripLeft" class="strip-nav hidden" type="button" title="Scroll Left">◀</button>
+          <div id="videoGrid" class="video-grid"></div>
+          <button id="btnStripRight" class="strip-nav hidden" type="button" title="Scroll Right">▶</button>
+        </div>
+
+        <!-- Dedicated Main Stage underneath the Top Video Strip -->
         <div id="spotlightArea" class="spotlight-area hidden"></div>
-        <div id="videoGrid" class="video-grid"></div>
+
+        <!-- Shared Screen Stage -->
+        <div id="screenShareStage" class="content-stage hidden">
+          <div class="content-banner">
+            <span class="share-pill" id="screenShareBannerText">🖥️ Viewing Shared Screen</span>
+            <div class="content-banner-actions">
+              <button id="btnScreenFit" class="btn btn-ghost btn-xs" type="button">Fit / Fill</button>
+              <button id="btnStopRemoteShare" class="btn btn-danger btn-xs mod-only hidden" type="button" data-i18n="stop_share_mod">Stop Share</button>
+            </div>
+          </div>
+          <div class="screen-video-wrap">
+            <video id="screenShareVideo" autoplay playsinline></video>
+          </div>
+        </div>
+
+        <!-- Collaborative Whiteboard Stage -->
+        <div id="whiteboardStage" class="content-stage wb-stage hidden">
+          <div class="wb-toolbar">
+            <div class="wb-grp">
+              <button class="wb-tool active" data-wb-tool="pen" type="button" title="Pen">✏️</button>
+              <button class="wb-tool" data-wb-tool="highlighter" type="button" title="Highlighter">🖍️</button>
+              <button class="wb-tool" data-wb-tool="line" type="button" title="Line">╱</button>
+              <button class="wb-tool" data-wb-tool="arrow" type="button" title="Arrow">➜</button>
+              <button class="wb-tool" data-wb-tool="rect" type="button" title="Rectangle">▭</button>
+              <button class="wb-tool" data-wb-tool="ellipse" type="button" title="Circle">◯</button>
+              <button class="wb-tool" data-wb-tool="text" type="button" title="Text">T</button>
+              <button class="wb-tool" data-wb-tool="eraser" type="button" title="Eraser">🧹</button>
+              <button class="wb-tool" data-wb-tool="laser" type="button" title="Laser Pointer">🔴</button>
+            </div>
+            <div class="wb-grp wb-colors">
+              <button class="wb-col active" data-wb-color="#111827" style="background:#111827;" type="button" title="Black"></button>
+              <button class="wb-col" data-wb-color="#ffffff" style="background:#ffffff;" type="button" title="White"></button>
+              <button class="wb-col" data-wb-color="#ef4444" style="background:#ef4444;" type="button" title="Red"></button>
+              <button class="wb-col" data-wb-color="#2563eb" style="background:#2563eb;" type="button" title="Blue"></button>
+              <button class="wb-col" data-wb-color="#16a34a" style="background:#16a34a;" type="button" title="Green"></button>
+              <button class="wb-col" data-wb-color="#d97706" style="background:#d97706;" type="button" title="Gold"></button>
+              <button class="wb-col" data-wb-color="#9333ea" style="background:#9333ea;" type="button" title="Purple"></button>
+            </div>
+            <div class="wb-grp">
+              <button class="wb-sz active" data-wb-size="3" type="button">S</button>
+              <button class="wb-sz" data-wb-size="6" type="button">M</button>
+              <button class="wb-sz" data-wb-size="11" type="button">L</button>
+            </div>
+            <div class="wb-grp">
+              <button id="btnWbUndo" class="btn btn-ghost btn-xs" type="button" title="Undo">↩</button>
+              <button id="btnWbClearMine" class="btn btn-ghost btn-xs" type="button" data-i18n="wb_clear_mine">Clear Mine</button>
+              <button id="btnWbClearAll" class="btn btn-ghost btn-xs mod-only hidden" type="button" data-i18n="wb_clear_all">Clear All</button>
+              <button id="btnWbAllowAll" class="btn btn-ghost btn-xs mod-only hidden" type="button"></button>
+              <button id="btnWbTheme" class="btn btn-ghost btn-xs mod-only hidden" type="button" title="Light / Dark Board">◐</button>
+              <button id="btnWbSave" class="btn btn-secondary btn-xs" type="button" data-i18n="wb_save_png">Save PNG</button>
+              <button id="btnWbClose" class="btn btn-danger btn-xs mod-only hidden" type="button" data-i18n="wb_close">Close</button>
+            </div>
+          </div>
+          <div id="wbReadOnlyBadge" class="wb-readonly hidden" data-i18n="wb_readonly">View only — Host &amp; Co-Hosts can draw</div>
+          <div class="wb-canvas-wrap">
+            <canvas id="wbCanvas"></canvas>
+          </div>
+        </div>
       </div>
 
       <aside id="sidePanel" class="side-panel hidden">
@@ -493,12 +558,17 @@
 
           <div class="panel-footer-actions">
             <button id="btnPanelInvite" class="btn btn-secondary btn-sm" type="button" data-i18n="copy_invite">Copy Invite</button>
-            <button id="btnPanelMuteAll" class="btn btn-ghost btn-sm host-only hidden" type="button" data-i18n="mute_all">Mute All</button>
+            <button id="btnPanelMuteAll" class="btn btn-ghost btn-sm mod-only hidden" type="button" data-i18n="mute_all">Mute All</button>
+            <button id="btnReclaimHost" class="btn btn-primary btn-xs hidden" type="button" data-i18n="reclaim_host">Reclaim Host</button>
           </div>
         </div>
 
-        <!-- Chat Panel (Everyone OR Direct Message) -->
+        <!-- Chat Panel (Everyone OR Member-to-Member Direct Message) -->
         <div id="paneChat" class="panel-body hidden">
+          <div class="chat-panel-head">
+            <span id="chatPolicyNotice" class="muted" style="font-size:.76rem;"></span>
+            <button id="btnSaveChat" class="btn btn-ghost btn-xs" type="button" data-i18n="save_chat">Save Chat</button>
+          </div>
           <div id="chatMessages" class="chat-messages"></div>
           <form id="chatForm" class="chat-form">
             <div class="chat-to-row">
@@ -535,7 +605,7 @@
       </div>
 
       <div class="zb-group zb-center">
-        <button id="btnSecurity" class="zbtn host-only hidden" type="button">
+        <button id="btnSecurity" class="zbtn mod-only hidden" type="button">
           <span class="zico">🛡️</span>
           <span class="zlbl" data-i18n="z_security">Security</span>
         </button>
@@ -557,7 +627,12 @@
           <span class="zlbl" id="lblShare" data-i18n="z_share">Share Screen</span>
         </button>
 
-        <button id="btnRecord" class="zbtn" type="button">
+        <button id="btnWhiteboard" class="zbtn" type="button">
+          <span class="zico">📝</span>
+          <span class="zlbl" id="lblWhiteboard" data-i18n="z_wb">Whiteboard</span>
+        </button>
+
+        <button id="btnRecord" class="zbtn mod-only hidden" type="button">
           <span class="zico" id="icoRec">⏺️</span>
           <span class="zlbl" id="lblRec" data-i18n="z_record">Record</span>
         </button>
@@ -607,10 +682,17 @@
     </div>
 
     <div id="popSecurity" class="popover hidden">
-      <div class="pop-title" data-i18n="z_security">Security &amp; Admission</div>
+      <div class="pop-title" data-i18n="z_security">Security &amp; Host Controls</div>
       <button id="secToggleWaiting" class="pop-item" type="button"></button>
       <button id="secToggleLock" class="pop-item" type="button"></button>
+      <button id="secToggleMuteEntry" class="pop-item" type="button"></button>
+      <button id="secTogglePartShare" class="pop-item" type="button"></button>
+      <button id="secToggleWbAll" class="pop-item" type="button"></button>
+      <button id="secCycleChat" class="pop-item" type="button"></button>
+      <hr class="sep-sm" />
       <button id="secMuteAll" class="pop-item" type="button" data-i18n="mute_all">Mute All Participants</button>
+      <button id="secLowerHands" class="pop-item" type="button" data-i18n="lower_all_hands">Lower All Hands</button>
+      <button id="secClearSpot" class="pop-item" type="button" data-i18n="clear_spotlight">Cancel Spotlight for Everyone</button>
       <button id="secCopyInvite" class="pop-item" type="button" data-i18n="copy_invite">Copy Full Invitation</button>
     </div>
 
@@ -718,10 +800,26 @@
     </div>
   </div>
 
+  <!-- Ask-to-Unmute Prompt Modal -->
+  <div id="modalAskUnmute" class="modal hidden">
+    <div class="modal-card sm">
+      <div class="modal-head">
+        <h3 data-i18n="ask_unmute_title">Unmute Request</h3>
+        <button class="icon-close" data-close-modal="modalAskUnmute" type="button">✕</button>
+      </div>
+      <p id="askUnmuteText" class="muted"></p>
+      <div class="modal-foot">
+        <button class="btn btn-ghost btn-sm" data-close-modal="modalAskUnmute" type="button" data-i18n="stay_muted">Stay Muted</button>
+        <button id="btnAcceptUnmute" class="btn btn-primary btn-sm" type="button" data-i18n="unmute_now">Unmute</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/vbg.js?v=20261129c"></script>
-  <script src="/static/app.js?v=20261129c"></script>
+  <script src="/static/vbg.js?v=20261129d"></script>
+  <script src="/static/wb.js?v=20261129d"></script>
+  <script src="/static/app.js?v=20261129d"></script>
 </body>
 </html>

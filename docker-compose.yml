@@ -8,6 +8,8 @@ services:
     environment:
       MEETINGS_HOST: "0.0.0.0"
       MEETINGS_HTTP_PORT: "8765"
+      MEETINGS_DATA_DIR: "/app/data"
+      MEETINGS_DATA_DIR: "/app/data"
     volumes:
       - ./recordings:/app/recordings
       - ./data:/app/data

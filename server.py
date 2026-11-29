@@ -31,10 +31,11 @@ from aiohttp import WSMsgType, web
 import media_pipeline as MP
 
 BASE_DIR = Path(__file__).resolve().parent
+DATA_DIR = MP.DATA_DIR
 STATIC_DIR = BASE_DIR / "static"
 CERTS_DIR = BASE_DIR / "certs"
-DB_FILE = BASE_DIR / "meetings_db.json"
-ADMIN_SECRET_FILE = BASE_DIR / ".admin_secret"
+DB_FILE = DATA_DIR / "meetings_db.json"
+ADMIN_SECRET_FILE = DATA_DIR / ".admin_secret"
 HTTP_PORT = int(MP.read_dotenv_val("MEETINGS_HTTP_PORT") or "8765")
 HTTPS_PORT = int(MP.read_dotenv_val("MEETINGS_HTTPS_PORT") or "8766")
 BIND_HOST = MP.read_dotenv_val("MEETINGS_HOST") or "127.0.0.1"
@@ -308,21 +309,28 @@ class Peer:
     video_off: bool = False
     hand_raised: bool = False
     sharing: bool = False
+    screen_stream_id: str = ""
     speaking: bool = False
     vbg: str = "none"
 
-    def public_info(self, host_id: str | None) -> dict[str, Any]:
+    def public_info(self, room: Room) -> dict[str, Any]:
         return {
             "peerId": self.peer_id,
             "name": self.name,
-            "isHost": self.peer_id == host_id,
+            "isHost": self.peer_id == room.host_id,
+            "isCoHost": self.peer_id in room.cohost_ids,
             "muted": self.muted,
             "videoOff": self.video_off,
             "handRaised": self.hand_raised,
             "sharing": self.sharing,
+            "screenStreamId": self.screen_stream_id,
             "speaking": self.speaking,
             "vbg": self.vbg,
         }
+
+
+VALID_CHAT_POLICIES = {"everyone", "public_only", "hosts_only", "disabled"}
+MAX_WB_STROKES = 2000
 
 
 @dataclass
@@ -333,13 +341,39 @@ class Room:
     passcode: str = ""
     waiting_room: bool = False
     locked: bool = False
+    allow_participant_share: bool = True
+    chat_policy: str = "everyone"  # everyone | public_only | hosts_only | disabled
+    mute_on_entry: bool = False
+    spotlight_id: str | None = None
+    screen_sharer_id: str | None = None
+    wb_open: bool = False
+    wb_owner_id: str | None = None
+    wb_allow_all: bool = False
+    wb_theme: str = "light"
+    wb_strokes: list[dict[str, Any]] = field(default_factory=list)
     host_token: str = field(default_factory=lambda: secrets.token_urlsafe(18))
     host_id: str | None = None
+    cohost_ids: set[str] = field(default_factory=set)
     created_at: float = field(default_factory=time.time)
     peers: dict[str, Peer] = field(default_factory=dict)
     waiting: dict[str, Peer] = field(default_factory=dict)
     chat: list[dict[str, Any]] = field(default_factory=list)
     live_targets: list[str] = field(default_factory=list)
+
+    def is_moderator(self, pid: str | None) -> bool:
+        return bool(pid) and (pid == self.host_id or pid in self.cohost_ids)
+
+    def has_online_moderator(self) -> bool:
+        return (self.host_id in self.peers) or any(c in self.peers for c in self.cohost_ids)
+
+    def wb_state(self) -> dict[str, Any]:
+        return {
+            "open": self.wb_open,
+            "ownerId": self.wb_owner_id,
+            "allowAll": self.wb_allow_all,
+            "theme": self.wb_theme,
+            "strokes": self.wb_strokes[-MAX_WB_STROKES:],
+        }
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -351,6 +385,15 @@ class Room:
             "locked": self.locked,
             "waitingRoom": self.waiting_room,
             "hasPasscode": bool(self.passcode),
+            "allowParticipantShare": self.allow_participant_share,
+            "chatPolicy": self.chat_policy,
+            "muteOnEntry": self.mute_on_entry,
+            "spotlightId": self.spotlight_id,
+            "screenSharerId": self.screen_sharer_id,
+            "wbOpen": self.wb_open,
+            "wbAllowAll": self.wb_allow_all,
+            "hostId": self.host_id,
+            "cohostIds": sorted(self.cohost_ids),
             "liveTargets": list(self.live_targets),
             "createdAt": int(self.created_at * 1000),
         }
@@ -375,32 +418,44 @@ async def broadcast(room: Room, payload: dict[str, Any], exclude: str | None = N
 
 
 async def notify_host_waiting(room: Room) -> None:
-    if not room.host_id or room.host_id not in room.peers:
-        return
     queue = [{"peerId": p.peer_id, "name": p.name, "since": int(p.joined_at * 1000)} for p in room.waiting.values()]
-    await send_json(room.peers[room.host_id].ws, {"type": "waiting_queue", "queue": queue})
+    tasks = [
+        send_json(peer.ws, {"type": "waiting_queue", "queue": queue})
+        for pid, peer in list(room.peers.items())
+        if room.is_moderator(pid)
+    ]
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def admit_peer_to_room(room: Room, peer: Peer, make_host: bool = False) -> None:
-    if make_host or room.host_id is None:
+    if make_host:
         room.host_id = peer.peer_id
-    existing = [p.public_info(room.host_id) for p in room.peers.values()]
+        room.cohost_ids.discard(peer.peer_id)
+    elif room.mute_on_entry:
+        peer.muted = True
+    existing = [p.public_info(room) for p in room.peers.values()]
     room.peers[peer.peer_id] = peer
+    is_host = peer.peer_id == room.host_id
+    is_cohost = peer.peer_id in room.cohost_ids
     await send_json(peer.ws, {
         "type": "joined",
         "peerId": peer.peer_id,
         "room": room.summary(),
-        "isHost": peer.peer_id == room.host_id,
-        "hostToken": room.host_token if peer.peer_id == room.host_id else None,
+        "isHost": is_host,
+        "isCoHost": is_cohost,
+        "hostToken": room.host_token if is_host else None,
         "peers": existing,
         "chat": room.chat[-100:],
+        "whiteboard": room.wb_state(),
+        "muteOnEntry": (not is_host and not is_cohost and room.mute_on_entry),
     })
     await broadcast(room, {
         "type": "peer_joined",
-        "peer": peer.public_info(room.host_id),
+        "peer": peer.public_info(room),
         "room": room.summary(),
     }, exclude=peer.peer_id)
-    if peer.peer_id == room.host_id:
+    if room.is_moderator(peer.peer_id):
         await notify_host_waiting(room)
 
 
@@ -483,7 +538,7 @@ async def handle_health(request: web.Request) -> web.Response:
     cleanup_empty_rooms()
     return web.json_response({
         "ok": True,
-        "version": "2.1",
+        "version": "2.2",
         "service": "Reuniones Bautistas Históricos / Alertness Meetings",
         "brands": ["bh", "alertness"],
         "bindHost": BIND_HOST,
@@ -1010,7 +1065,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     vbg=str(data.get("vbg") or "none")[:32],
                 )
                 current_room = room
-                if not is_host and room.waiting_room and room.host_id and room.host_id in room.peers:
+                if not is_host and room.waiting_room and room.has_online_moderator():
                     room.waiting[peer_id] = peer
                     await send_json(ws, {"type": "waiting", "peerId": peer_id, "room": room.summary()})
                     await notify_host_waiting(room)
@@ -1034,27 +1089,74 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 peer = current_room.peers.get(peer_id)
                 if not peer:
                     continue
-                for attr, key in (("muted", "muted"), ("video_off", "videoOff"), ("hand_raised", "handRaised"), ("sharing", "sharing"), ("speaking", "speaking")):
+                for attr, key in (("muted", "muted"), ("video_off", "videoOff"), ("hand_raised", "handRaised"), ("speaking", "speaking")):
                     if key in data:
                         setattr(peer, attr, bool(data[key]))
+                if "sharing" in data:
+                    want_share = bool(data["sharing"])
+                    if want_share and (current_room.allow_participant_share or current_room.is_moderator(peer_id)):
+                        peer.sharing = True
+                        current_room.screen_sharer_id = peer_id
+                    elif not want_share:
+                        peer.sharing = False
+                        peer.screen_stream_id = ""
+                        if current_room.screen_sharer_id == peer_id:
+                            current_room.screen_sharer_id = None
                 if "vbg" in data:
                     peer.vbg = str(data["vbg"])[:32]
                 if "name" in data:
                     nm = str(data["name"]).strip()[:50]
                     if nm:
                         peer.name = nm
-                await broadcast(current_room, {"type": "peer_state", "peer": peer.public_info(current_room.host_id)})
+                await broadcast(current_room, {"type": "peer_state", "peer": peer.public_info(current_room)})
+
+            elif mtype == "screen_share":
+                peer = current_room.peers.get(peer_id)
+                if not peer:
+                    continue
+                active = bool(data.get("active"))
+                if active:
+                    if not (current_room.allow_participant_share or current_room.is_moderator(peer_id)):
+                        await send_json(ws, {"type": "share_blocked", "reason": "hosts_only"})
+                        continue
+                    # Stop any previous sharer cleanly so only one screen is active
+                    if current_room.screen_sharer_id and current_room.screen_sharer_id != peer_id:
+                        prev = current_room.peers.get(current_room.screen_sharer_id)
+                        if prev:
+                            prev.sharing = False
+                            prev.screen_stream_id = ""
+                            await send_json(prev.ws, {"type": "force_stop_share", "by": peer.name})
+                            await broadcast(current_room, {"type": "peer_state", "peer": prev.public_info(current_room)})
+                    peer.sharing = True
+                    peer.screen_stream_id = str(data.get("streamId") or "")[:96]
+                    current_room.screen_sharer_id = peer_id
+                    if current_room.wb_open:
+                        current_room.wb_open = False
+                        await broadcast(current_room, {"type": "wb_state", "whiteboard": current_room.wb_state()})
+                else:
+                    peer.sharing = False
+                    peer.screen_stream_id = ""
+                    if current_room.screen_sharer_id == peer_id:
+                        current_room.screen_sharer_id = None
+                await broadcast(current_room, {
+                    "type": "screen_share",
+                    "peerId": peer_id,
+                    "active": peer.sharing,
+                    "streamId": peer.screen_stream_id,
+                    "room": current_room.summary(),
+                })
+                await broadcast(current_room, {"type": "peer_state", "peer": peer.public_info(current_room)})
 
             elif mtype == "rename":
                 target_id = str(data.get("peerId") or peer_id)
                 new_name = str(data.get("name") or "").strip()[:50]
                 if not new_name:
                     continue
-                if target_id == peer_id or peer_id == current_room.host_id:
+                if target_id == peer_id or current_room.is_moderator(peer_id):
                     target = current_room.peers.get(target_id)
                     if target:
                         target.name = new_name
-                        await broadcast(current_room, {"type": "peer_state", "peer": target.public_info(current_room.host_id)})
+                        await broadcast(current_room, {"type": "peer_state", "peer": target.public_info(current_room)})
 
             elif mtype == "reaction":
                 peer = current_room.peers.get(peer_id)
@@ -1071,6 +1173,18 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     continue
                 to_id = str(data.get("to") or "").strip()
                 target = current_room.peers.get(to_id) if to_id else None
+                is_mod = current_room.is_moderator(peer_id)
+                if not is_mod:
+                    pol = current_room.chat_policy
+                    if pol == "disabled":
+                        await send_json(ws, {"type": "chat_blocked", "reason": "disabled"})
+                        continue
+                    if pol == "hosts_only" and not (target and current_room.is_moderator(target.peer_id)):
+                        await send_json(ws, {"type": "chat_blocked", "reason": "hosts_only"})
+                        continue
+                    if pol == "public_only" and target and not current_room.is_moderator(target.peer_id):
+                        await send_json(ws, {"type": "chat_blocked", "reason": "public_only"})
+                        continue
                 entry = {
                     "id": secrets.token_hex(4),
                     "from": peer.peer_id,
@@ -1090,43 +1204,144 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                         current_room.chat = current_room.chat[-200:]
                     await broadcast(current_room, {"type": "chat", "message": entry})
 
-            elif mtype == "admit" and peer_id == current_room.host_id:
+            # --- Role management: Host & Co-Host designation -----------------
+            elif mtype == "make_cohost" and peer_id == current_room.host_id:
+                tid = str(data.get("peerId") or "")
+                target = current_room.peers.get(tid)
+                if target and tid != current_room.host_id:
+                    current_room.cohost_ids.add(tid)
+                    await send_json(target.ws, {"type": "role_changed", "isHost": False, "isCoHost": True, "by": current_room.peers[peer_id].name})
+                    await broadcast(current_room, {"type": "peer_state", "peer": target.public_info(current_room)})
+                    await broadcast(current_room, {"type": "room_updated", "room": current_room.summary()})
+                    await notify_host_waiting(current_room)
+
+            elif mtype == "remove_cohost" and peer_id == current_room.host_id:
+                tid = str(data.get("peerId") or "")
+                target = current_room.peers.get(tid)
+                if target and tid in current_room.cohost_ids:
+                    current_room.cohost_ids.discard(tid)
+                    await send_json(target.ws, {"type": "role_changed", "isHost": False, "isCoHost": False, "by": current_room.peers[peer_id].name})
+                    await send_json(target.ws, {"type": "waiting_queue", "queue": []})
+                    await broadcast(current_room, {"type": "peer_state", "peer": target.public_info(current_room)})
+                    await broadcast(current_room, {"type": "room_updated", "room": current_room.summary()})
+
+            elif mtype == "make_host" and peer_id == current_room.host_id:
+                tid = str(data.get("peerId") or "")
+                target = current_room.peers.get(tid)
+                me = current_room.peers.get(peer_id)
+                if target and me and tid != peer_id:
+                    current_room.cohost_ids.discard(tid)
+                    current_room.host_id = tid
+                    current_room.cohost_ids.add(peer_id)  # former host keeps Co-Host controls like Zoom
+                    await send_json(target.ws, {"type": "role_changed", "isHost": True, "isCoHost": False, "hostToken": current_room.host_token, "by": me.name})
+                    await send_json(me.ws, {"type": "role_changed", "isHost": False, "isCoHost": True, "by": me.name})
+                    await broadcast(current_room, {"type": "peer_state", "peer": target.public_info(current_room)})
+                    await broadcast(current_room, {"type": "peer_state", "peer": me.public_info(current_room)})
+                    await broadcast(current_room, {"type": "room_updated", "room": current_room.summary()})
+                    await notify_host_waiting(current_room)
+
+            elif mtype == "reclaim_host" and ws_authed_host:
+                me = current_room.peers.get(peer_id)
+                if me and current_room.host_id != peer_id:
+                    old_id = current_room.host_id
+                    current_room.cohost_ids.discard(peer_id)
+                    current_room.host_id = peer_id
+                    if old_id and old_id in current_room.peers:
+                        current_room.cohost_ids.add(old_id)
+                        await send_json(current_room.peers[old_id].ws, {"type": "role_changed", "isHost": False, "isCoHost": True, "by": me.name})
+                        await broadcast(current_room, {"type": "peer_state", "peer": current_room.peers[old_id].public_info(current_room)})
+                    await send_json(me.ws, {"type": "role_changed", "isHost": True, "isCoHost": False, "hostToken": current_room.host_token, "by": me.name})
+                    await broadcast(current_room, {"type": "peer_state", "peer": me.public_info(current_room)})
+                    await broadcast(current_room, {"type": "room_updated", "room": current_room.summary()})
+                    await notify_host_waiting(current_room)
+
+            # --- Moderator controls (Host AND Co-Host) -----------------------
+            elif mtype == "admit" and current_room.is_moderator(peer_id):
                 wp = current_room.waiting.pop(str(data.get("peerId") or ""), None)
                 if wp:
                     await admit_peer_to_room(current_room, wp, make_host=False)
                 await notify_host_waiting(current_room)
 
-            elif mtype == "admit_all" and peer_id == current_room.host_id:
+            elif mtype == "admit_all" and current_room.is_moderator(peer_id):
                 for wp in list(current_room.waiting.values()):
                     current_room.waiting.pop(wp.peer_id, None)
                     await admit_peer_to_room(current_room, wp, make_host=False)
                 await notify_host_waiting(current_room)
 
-            elif mtype == "deny" and peer_id == current_room.host_id:
+            elif mtype == "deny" and current_room.is_moderator(peer_id):
                 wp = current_room.waiting.pop(str(data.get("peerId") or ""), None)
                 if wp:
                     await send_json(wp.ws, {"type": "denied"})
                 await notify_host_waiting(current_room)
 
-            elif mtype == "host_mute_all" and peer_id == current_room.host_id:
+            elif mtype == "host_mute_all" and current_room.is_moderator(peer_id):
                 await broadcast(current_room, {"type": "force_mute", "by": current_room.peers[peer_id].name}, exclude=peer_id)
 
-            elif mtype == "host_mute" and peer_id == current_room.host_id:
+            elif mtype == "host_mute" and current_room.is_moderator(peer_id):
                 target = current_room.peers.get(str(data.get("peerId") or ""))
                 if target and target.peer_id != peer_id:
                     await send_json(target.ws, {"type": "force_mute", "by": current_room.peers[peer_id].name})
 
-            elif mtype == "host_kick" and peer_id == current_room.host_id:
+            elif mtype == "host_ask_unmute" and current_room.is_moderator(peer_id):
                 target = current_room.peers.get(str(data.get("peerId") or ""))
                 if target and target.peer_id != peer_id:
+                    await send_json(target.ws, {"type": "ask_unmute", "by": current_room.peers[peer_id].name})
+
+            elif mtype == "host_stop_video" and current_room.is_moderator(peer_id):
+                target = current_room.peers.get(str(data.get("peerId") or ""))
+                if target and target.peer_id != peer_id and target.peer_id != current_room.host_id:
+                    await send_json(target.ws, {"type": "force_stop_video", "by": current_room.peers[peer_id].name})
+
+            elif mtype == "host_lower_hand" and current_room.is_moderator(peer_id):
+                target = current_room.peers.get(str(data.get("peerId") or ""))
+                if target and target.hand_raised:
+                    target.hand_raised = False
+                    await broadcast(current_room, {"type": "peer_state", "peer": target.public_info(current_room)})
+
+            elif mtype == "host_lower_all_hands" and current_room.is_moderator(peer_id):
+                for p in list(current_room.peers.values()):
+                    if p.hand_raised:
+                        p.hand_raised = False
+                        await broadcast(current_room, {"type": "peer_state", "peer": p.public_info(current_room)})
+
+            elif mtype == "host_stop_share" and current_room.is_moderator(peer_id):
+                sid = str(data.get("peerId") or current_room.screen_sharer_id or "")
+                target = current_room.peers.get(sid)
+                if target and target.sharing:
+                    target.sharing = False
+                    target.screen_stream_id = ""
+                    if current_room.screen_sharer_id == sid:
+                        current_room.screen_sharer_id = None
+                    await send_json(target.ws, {"type": "force_stop_share", "by": current_room.peers[peer_id].name})
+                    await broadcast(current_room, {"type": "screen_share", "peerId": sid, "active": False, "streamId": "", "room": current_room.summary()})
+                    await broadcast(current_room, {"type": "peer_state", "peer": target.public_info(current_room)})
+
+            elif mtype == "host_spotlight" and current_room.is_moderator(peer_id):
+                tid = str(data.get("peerId") or "").strip()
+                current_room.spotlight_id = tid if (tid and tid in current_room.peers) else None
+                await broadcast(current_room, {"type": "room_updated", "room": current_room.summary()})
+
+            elif mtype == "host_kick" and current_room.is_moderator(peer_id):
+                target = current_room.peers.get(str(data.get("peerId") or ""))
+                # Nobody (including a Co-Host) can kick the Primary Host
+                if target and target.peer_id != peer_id and target.peer_id != current_room.host_id:
                     await send_json(target.ws, {"type": "kicked"})
                     await target.ws.close()
 
-            elif mtype == "host_settings" and peer_id == current_room.host_id:
+            elif mtype == "host_settings" and current_room.is_moderator(peer_id):
                 if "locked" in data:
                     current_room.locked = bool(data["locked"])
                 if "waitingRoom" in data:
                     current_room.waiting_room = bool(data["waitingRoom"])
+                if "allowParticipantShare" in data:
+                    current_room.allow_participant_share = bool(data["allowParticipantShare"])
+                if "muteOnEntry" in data:
+                    current_room.mute_on_entry = bool(data["muteOnEntry"])
+                if "wbAllowAll" in data:
+                    current_room.wb_allow_all = bool(data["wbAllowAll"])
+                    await broadcast(current_room, {"type": "wb_state", "whiteboard": current_room.wb_state()})
+                if "chatPolicy" in data and str(data["chatPolicy"]) in VALID_CHAT_POLICIES:
+                    current_room.chat_policy = str(data["chatPolicy"])
                 if "brand" in data and str(data["brand"]) in VALID_BRANDS:
                     current_room.brand = str(data["brand"])
                 if "title" in data:
@@ -1135,11 +1350,99 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                         current_room.title = t
                 await broadcast(current_room, {"type": "room_updated", "room": current_room.summary()})
 
+            # --- Collaborative Whiteboard (real-time synced) -----------------
+            elif mtype == "wb_open" and current_room.is_moderator(peer_id):
+                current_room.wb_open = True
+                current_room.wb_owner_id = peer_id
+                await broadcast(current_room, {"type": "wb_state", "whiteboard": current_room.wb_state()})
+                await broadcast(current_room, {"type": "room_updated", "room": current_room.summary()})
+
+            elif mtype == "wb_close" and current_room.is_moderator(peer_id):
+                current_room.wb_open = False
+                await broadcast(current_room, {"type": "wb_state", "whiteboard": current_room.wb_state()})
+                await broadcast(current_room, {"type": "room_updated", "room": current_room.summary()})
+
+            elif mtype == "wb_settings" and current_room.is_moderator(peer_id):
+                if "allowAll" in data:
+                    current_room.wb_allow_all = bool(data["allowAll"])
+                if "theme" in data and str(data["theme"]) in ("light", "dark"):
+                    current_room.wb_theme = str(data["theme"])
+                await broadcast(current_room, {"type": "wb_state", "whiteboard": current_room.wb_state()})
+                await broadcast(current_room, {"type": "room_updated", "room": current_room.summary()})
+
+            elif mtype == "wb_stroke":
+                if not current_room.wb_open:
+                    continue
+                if not (current_room.wb_allow_all or current_room.is_moderator(peer_id)):
+                    continue
+                stroke = data.get("stroke")
+                if isinstance(stroke, dict):
+                    clean = {
+                        "id": str(stroke.get("id") or secrets.token_hex(5))[:24],
+                        "author": peer_id,
+                        "tool": str(stroke.get("tool") or "pen")[:16],
+                        "color": str(stroke.get("color") or "#111827")[:24],
+                        "width": max(1, min(32, float(stroke.get("width") or 3))),
+                    }
+                    if "points" in stroke and isinstance(stroke["points"], list):
+                        clean["points"] = [[round(float(pt[0]), 4), round(float(pt[1]), 4)] for pt in stroke["points"][:800] if isinstance(pt, (list, tuple)) and len(pt) == 2]
+                    for k in ("x1", "y1", "x2", "y2"):
+                        if k in stroke:
+                            clean[k] = round(float(stroke[k]), 4)
+                    if "text" in stroke:
+                        clean["text"] = str(stroke["text"])[:400]
+                    current_room.wb_strokes.append(clean)
+                    if len(current_room.wb_strokes) > MAX_WB_STROKES:
+                        current_room.wb_strokes = current_room.wb_strokes[-MAX_WB_STROKES:]
+                    await broadcast(current_room, {"type": "wb_stroke", "stroke": clean}, exclude=peer_id)
+
+            elif mtype == "wb_erase":
+                sid = str(data.get("id") or "")
+                if sid and (current_room.wb_allow_all or current_room.is_moderator(peer_id)):
+                    before = len(current_room.wb_strokes)
+                    current_room.wb_strokes = [
+                        s for s in current_room.wb_strokes
+                        if not (s["id"] == sid and (current_room.is_moderator(peer_id) or s.get("author") == peer_id))
+                    ]
+                    if len(current_room.wb_strokes) != before:
+                        await broadcast(current_room, {"type": "wb_state", "whiteboard": current_room.wb_state()})
+
+            elif mtype == "wb_undo":
+                if current_room.wb_allow_all or current_room.is_moderator(peer_id):
+                    for i in range(len(current_room.wb_strokes) - 1, -1, -1):
+                        if current_room.wb_strokes[i].get("author") == peer_id:
+                            current_room.wb_strokes.pop(i)
+                            await broadcast(current_room, {"type": "wb_state", "whiteboard": current_room.wb_state()})
+                            break
+
+            elif mtype == "wb_clear":
+                scope = str(data.get("scope") or "mine")
+                if scope == "all" and current_room.is_moderator(peer_id):
+                    current_room.wb_strokes.clear()
+                    await broadcast(current_room, {"type": "wb_state", "whiteboard": current_room.wb_state()})
+                elif scope == "mine" and (current_room.wb_allow_all or current_room.is_moderator(peer_id)):
+                    current_room.wb_strokes = [s for s in current_room.wb_strokes if s.get("author") != peer_id]
+                    await broadcast(current_room, {"type": "wb_state", "whiteboard": current_room.wb_state()})
+
+            elif mtype == "wb_laser":
+                if current_room.wb_open and (current_room.wb_allow_all or current_room.is_moderator(peer_id)):
+                    peer = current_room.peers.get(peer_id)
+                    if peer:
+                        await broadcast(current_room, {
+                            "type": "wb_laser",
+                            "peerId": peer_id,
+                            "name": peer.name,
+                            "x": round(float(data.get("x") or 0), 4),
+                            "y": round(float(data.get("y") or 0), 4),
+                        }, exclude=peer_id)
+
             elif mtype == "host_end" and peer_id == current_room.host_id:
                 await broadcast(current_room, {"type": "meeting_ended", "by": current_room.peers[peer_id].name})
                 for p in list(current_room.waiting.values()):
                     await send_json(p.ws, {"type": "meeting_ended"})
                 current_room.waiting.clear()
+                current_room.chat.clear()
+                current_room.wb_strokes.clear()
                 for p in list(current_room.peers.values()):
                     if p.peer_id != peer_id:
                         await p.ws.close()
@@ -1152,11 +1455,21 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
     finally:
         if current_room is not None:
             current_room.waiting.pop(peer_id, None)
+            current_room.cohost_ids.discard(peer_id)
             removed = current_room.peers.pop(peer_id, None)
             if removed:
                 if current_room.host_id == peer_id:
                     # Do NOT auto-promote unauthenticated guests to host
                     current_room.host_id = None
+                if current_room.screen_sharer_id == peer_id:
+                    current_room.screen_sharer_id = None
+                if current_room.spotlight_id == peer_id:
+                    current_room.spotlight_id = None
+                if not current_room.peers and not current_room.waiting:
+                    # Drop in-memory chat and whiteboard immediately when the room empties
+                    current_room.chat.clear()
+                    current_room.wb_strokes.clear()
+                    current_room.wb_open = False
                 await broadcast(current_room, {
                     "type": "peer_left", "peerId": peer_id,
                     "hostId": current_room.host_id, "room": current_room.summary(),
@@ -1225,7 +1538,7 @@ async def serve() -> None:
             await web.TCPSite(runner, "::1", HTTP_PORT).start()
         except OSError:
             pass
-    print(f"[meetings v2.1] HTTP  -> http://{BIND_HOST}:{HTTP_PORT}  (auth={ADMIN_PASSWORD_SOURCE}, ffmpeg={MP.find_ffmpeg() or 'missing'})", flush=True)
+    print(f"[meetings v2.2] HTTP  -> http://{BIND_HOST}:{HTTP_PORT}  (auth={ADMIN_PASSWORD_SOURCE}, ffmpeg={MP.find_ffmpeg() or 'missing'})", flush=True)
     print(f"                BH    -> http://localhost:{HTTP_PORT}/?brand=bh", flush=True)
     print(f"                Alert -> http://localhost:{HTTP_PORT}/?brand=alertness", flush=True)
 
@@ -1235,7 +1548,7 @@ async def serve() -> None:
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             ctx.load_cert_chain(str(cert_pair[0]), str(cert_pair[1]))
             await web.TCPSite(runner, BIND_HOST, HTTPS_PORT, ssl_context=ctx).start()
-            print(f"[meetings v2.1] HTTPS -> https://{LAN_IP}:{HTTPS_PORT}", flush=True)
+            print(f"[meetings v2.2] HTTPS -> https://{LAN_IP}:{HTTPS_PORT}", flush=True)
 
     await asyncio.Event().wait()
 

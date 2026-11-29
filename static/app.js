@@ -61,8 +61,14 @@
       waiting_queue_title: "En Sala de Espera", copy_invite: "Copiar Invitación", mute_all: "Silenciar Todos",
       chat_to: "Para:", send: "Enviar",
       z_security: "Seguridad", z_people: "Participantes", z_chat: "Chat", z_share: "Compartir",
-      z_record: "Grabar", z_pause: "Pausar", z_live: "En Vivo", z_vbg: "Fondo",
+      z_wb: "Pizarra", z_record: "Grabar", z_pause: "Pausar", z_live: "En Vivo", z_vbg: "Fondo",
       z_react: "Reacciones", z_rename: "Renombrar", z_end: "Finalizar",
+      stop_share_mod: "Detener Pantalla", wb_clear_mine: "Borrar Mío", wb_clear_all: "Borrar Todo",
+      wb_save_png: "Guardar PNG", wb_close: "Cerrar", wb_readonly: "Solo lectura — Anfitrión y Coanfitriones pueden dibujar",
+      reclaim_host: "Reclamar Anfitrión", save_chat: "Guardar Chat",
+      lower_all_hands: "✋ Bajar Todas las Manos", clear_spotlight: "📌 Quitar Destacado para Todos",
+      ask_unmute_title: "Solicitud de Micrófono", stay_muted: "Seguir Silenciado", unmute_now: "Activar Micrófono",
+      cohost: "Coanfitrión",
       select_mic: "Seleccionar Micrófono", select_cam: "Seleccionar Cámara", choose_vbg: "Elegir Fondo Virtual…",
       raise_hand: "✋ Levantar Mano", end_for_all: "Finalizar para Todos", leave_meeting: "Salir de la Reunión",
       vbg_title: "Fondos Virtuales", vbg_upload: "+ Subir Imagen Propia", done: "Listo",
@@ -122,8 +128,14 @@
       waiting_queue_title: "Waiting Room", copy_invite: "Copy Invite", mute_all: "Mute All",
       chat_to: "To:", send: "Send",
       z_security: "Security", z_people: "Participants", z_chat: "Chat", z_share: "Share Screen",
-      z_record: "Record", z_pause: "Pause", z_live: "Go Live", z_vbg: "Background",
+      z_wb: "Whiteboard", z_record: "Record", z_pause: "Pause", z_live: "Go Live", z_vbg: "Background",
       z_react: "Reactions", z_rename: "Rename", z_end: "End",
+      stop_share_mod: "Stop Share", wb_clear_mine: "Clear Mine", wb_clear_all: "Clear All",
+      wb_save_png: "Save PNG", wb_close: "Close", wb_readonly: "View only — Host & Co-Hosts can draw",
+      reclaim_host: "Reclaim Host", save_chat: "Save Chat",
+      lower_all_hands: "✋ Lower All Hands", clear_spotlight: "📌 Cancel Spotlight for Everyone",
+      ask_unmute_title: "Unmute Request", stay_muted: "Stay Muted", unmute_now: "Unmute",
+      cohost: "Co-Host",
       select_mic: "Select Microphone", select_cam: "Select Camera", choose_vbg: "Choose Virtual Background…",
       raise_hand: "✋ Raise Hand", end_for_all: "End Meeting for All", leave_meeting: "Leave Meeting",
       vbg_title: "Virtual Backgrounds", vbg_upload: "+ Upload Custom Image", done: "Done",
@@ -173,11 +185,15 @@
     ws: null,
     myPeerId: null,
     isHost: false,
+    isCoHost: false,
     hostToken: null,
     room: null,
     peers: new Map(),      // peerId -> info
     pcs: new Map(),        // peerId -> RTCPeerConnection
-    streams: new Map(),    // peerId -> MediaStream
+    streams: new Map(),    // peerId -> camera+audio MediaStream
+    remoteScreenStreams: new Map(), // peerId -> screen MediaStream
+    screenSenders: new Map(),       // remoteId -> RTCRtpSender[]
+    chatLog: [],
     waitingQueue: [],
     unreadChat: 0,
     panelOpen: false,
@@ -209,6 +225,10 @@
     hostAuthed: false,
     pendingHostAction: null,
   };
+
+  function isModerator() {
+    return Boolean(state.isHost || state.isCoHost);
+  }
 
   function tr(key) {
     const lang = BRANDS[state.brand].lang;
@@ -423,9 +443,7 @@
       });
     }
     let vidTrack = null;
-    if (state.sharing && state.screenStream && state.screenStream.getVideoTracks().length) {
-      vidTrack = state.screenStream.getVideoTracks()[0];
-    } else if (state.rawStream && state.rawStream.getVideoTracks().length) {
+    if (state.rawStream && state.rawStream.getVideoTracks().length) {
       if (state.vbgMode !== "none" && !state.videoOff) {
         vidTrack = await window.VirtualBgEngine.apply(state.rawStream, state.vbgMode);
       } else {
@@ -437,15 +455,17 @@
     if (vidTrack) tracks.push(vidTrack);
     state.localStream = new MediaStream(tracks);
 
-    // Update preview video & local call tile
+    // Update preview video & local call tile (webcam stays live even while sharing screen!)
     const pv = $("previewVideo");
     if (pv) pv.srcObject = state.localStream;
     const localTileVid = document.querySelector(`.video-tile[data-peer="${state.myPeerId}"] video`);
     if (localTileVid) localTileVid.srcObject = state.localStream;
 
-    // Hot-swap outgoing tracks across every active RTCPeerConnection
-    for (const pc of state.pcs.values()) {
+    // Hot-swap outgoing camera/mic tracks without disturbing separate screen-share senders
+    for (const [remoteId, pc] of state.pcs.entries()) {
+      const scrSenders = state.screenSenders.get(remoteId) || [];
       for (const sender of pc.getSenders()) {
+        if (scrSenders.includes(sender)) continue;
         if (sender.track && sender.track.kind === "video" && vidTrack) {
           sender.replaceTrack(vidTrack).catch(() => {});
         }
@@ -889,10 +909,12 @@
         state.myPeerId = msg.peerId;
         state.room = msg.room;
         state.isHost = Boolean(msg.isHost);
+        state.isCoHost = Boolean(msg.isCoHost);
         state.hostToken = msg.hostToken || null;
+        if (msg.muteOnEntry && !state.muted) toggleMic(true);
         if (msg.room?.brand && BRANDS[msg.room.brand]) applyBrand(msg.room.brand, false);
-        enterCallScreen(msg.peers || [], msg.chat || []);
-        if (state.autoRecordNext) {
+        enterCallScreen(msg.peers || [], msg.chat || [], msg.whiteboard || null);
+        if (state.autoRecordNext && isModerator()) {
           state.autoRecordNext = false;
           setTimeout(() => startRecording(), 800);
         }
@@ -913,19 +935,54 @@
       case "peer_left":
         state.room = msg.room;
         state.peers.delete(msg.peerId);
+        state.remoteScreenStreams.delete(msg.peerId);
         closePeerPc(msg.peerId);
         removeVideoTile(msg.peerId);
         renderParticipants();
+        refreshStageLayout();
         break;
 
       case "peer_state":
         state.peers.set(msg.peer.peerId, msg.peer);
         if (msg.peer.peerId === state.myPeerId) {
+          state.isHost = Boolean(msg.peer.isHost);
+          state.isCoHost = Boolean(msg.peer.isCoHost);
           $("callMyNameLabel").textContent = msg.peer.name;
           $("inpName").value = msg.peer.name;
+          updateHostUI();
         }
         updateTileMeta(msg.peer);
         renderParticipants();
+        break;
+
+      case "screen_share":
+        state.room = msg.room;
+        if (!msg.active) state.remoteScreenStreams.delete(msg.peerId);
+        updateRoomBadges();
+        refreshStageLayout();
+        break;
+
+      case "share_blocked":
+        toast(state.brand === "bh" ? "Solo el anfitrión y coanfitriones pueden compartir pantalla." : "Only Host & Co-Hosts can share screen.");
+        break;
+
+      case "force_stop_share":
+        if (state.sharing) await toggleScreenShare(true);
+        toast(state.brand === "bh" ? `Pantalla detenida por ${msg.by}` : `Screen share stopped by ${msg.by}`);
+        break;
+
+      case "wb_state":
+        window.WhiteboardEngine.applyState(msg.whiteboard);
+        updateWbUI();
+        refreshStageLayout();
+        break;
+
+      case "wb_stroke":
+        window.WhiteboardEngine.pushRemoteStroke(msg.stroke);
+        break;
+
+      case "wb_laser":
+        window.WhiteboardEngine.showLaser(msg.peerId, msg.name, msg.x, msg.y);
         break;
 
       case "offer":
@@ -946,6 +1003,12 @@
         }
         break;
 
+      case "chat_blocked":
+        toast(state.brand === "bh"
+          ? (msg.reason === "disabled" ? "El chat está desactivado." : msg.reason === "hosts_only" ? "El chat solo permite mensajes al anfitrión o coanfitriones." : "Los mensajes privados entre miembros están desactivados.")
+          : (msg.reason === "disabled" ? "Chat is disabled." : msg.reason === "hosts_only" ? "Chat is restricted to Host & Co-Hosts only." : "Private member-to-member DMs are disabled."));
+        break;
+
       case "reaction":
         showTileReaction(msg.peerId, msg.emoji);
         break;
@@ -958,6 +1021,8 @@
       case "room_updated":
         state.room = msg.room;
         updateRoomBadges();
+        updateWbUI();
+        refreshStageLayout();
         break;
 
       case "force_mute":
@@ -965,8 +1030,34 @@
         toast(state.brand === "bh" ? `Silenciado por ${msg.by}` : `Muted by ${msg.by}`);
         break;
 
+      case "ask_unmute":
+        $("askUnmuteText").textContent = state.brand === "bh"
+          ? `${msg.by} te pide activar tu micrófono.`
+          : `${msg.by} is asking you to unmute your microphone.`;
+        openModal("modalAskUnmute");
+        break;
+
+      case "force_stop_video":
+        if (!state.videoOff) await toggleCamera(true);
+        toast(state.brand === "bh" ? `Cámara apagada por ${msg.by}` : `Camera stopped by ${msg.by}`);
+        break;
+
+      case "role_changed":
+        state.isHost = Boolean(msg.isHost);
+        state.isCoHost = Boolean(msg.isCoHost);
+        if (msg.hostToken) state.hostToken = msg.hostToken;
+        updateHostUI();
+        updateWbUI();
+        renderParticipants();
+        renderWaitingQueue();
+        toast(state.brand === "bh"
+          ? (state.isHost ? "👑 Ahora eres el Anfitrión." : state.isCoHost ? "☆ Ahora eres Coanfitrión." : "Rol de coanfitrión retirado.")
+          : (state.isHost ? "👑 You are now the Host." : state.isCoHost ? "☆ You are now a Co-Host." : "Co-Host role removed."));
+        break;
+
       case "host_promoted":
         state.isHost = true;
+        state.isCoHost = false;
         state.hostToken = msg.hostToken;
         updateHostUI();
         toast(state.brand === "bh" ? "Ahora eres el anfitrión." : "You are now the host.");
@@ -984,15 +1075,17 @@
     }
   }
 
-  function enterCallScreen(existingPeers, chatHistory) {
+  function enterCallScreen(existingPeers, chatHistory, wbState = null) {
     $("homeView").classList.add("hidden");
     $("waitingView").classList.add("hidden");
     $("callView").classList.remove("hidden");
 
     const myName = ($("inpName").value || "").trim() || "Guest";
     state.peers.clear();
+    state.remoteScreenStreams.clear();
+    state.chatLog = [];
     const me = {
-      peerId: state.myPeerId, name: myName, isHost: state.isHost,
+      peerId: state.myPeerId, name: myName, isHost: state.isHost, isCoHost: state.isCoHost,
       muted: state.muted, videoOff: state.videoOff, handRaised: false, sharing: false,
     };
     state.peers.set(state.myPeerId, me);
@@ -1005,13 +1098,16 @@
 
     for (const p of state.peers.values()) ensureVideoTile(p);
     chatHistory.forEach(appendChatMessage);
+    if (wbState) window.WhiteboardEngine.applyState(wbState);
 
     $("callMyNameLabel").textContent = myName;
     updateRoomBadges();
     updateHostUI();
+    updateWbUI();
     updateCallLabels();
     renderParticipants();
     updateChatBadges();
+    refreshStageLayout();
 
     state.callStartTs = Date.now();
     clearInterval(state.callTimerId);
@@ -1036,13 +1132,40 @@
         pc.addTrack(track, state.localStream);
       }
     }
+    // If we are currently sharing screen, attach screen stream as a separate track set
+    if (state.sharing && state.screenStream) {
+      const added = [];
+      for (const t of state.screenStream.getTracks()) {
+        added.push(pc.addTrack(t, state.screenStream));
+      }
+      state.screenSenders.set(remoteId, added);
+    }
     pc.onicecandidate = (e) => {
       if (e.candidate) sendWs({ type: "ice", to: remoteId, candidate: e.candidate });
     };
     pc.ontrack = (e) => {
-      let ms = state.streams.get(remoteId);
+      const incoming = e.streams && e.streams[0] ? e.streams[0] : null;
+      const peer = state.peers.get(remoteId);
+      const existingCam = state.streams.get(remoteId);
+      const isScreen = Boolean(
+        (peer && peer.screenStreamId && incoming && incoming.id === peer.screenStreamId) ||
+        (e.track.kind === "video" && existingCam && existingCam.getVideoTracks().length > 0 && (!incoming || incoming.id !== existingCam.id))
+      );
+      if (isScreen) {
+        const ss = incoming || new MediaStream([e.track]);
+        state.remoteScreenStreams.set(remoteId, ss);
+        e.track.onended = () => {
+          if (state.remoteScreenStreams.get(remoteId) === ss) {
+            state.remoteScreenStreams.delete(remoteId);
+            refreshStageLayout();
+          }
+        };
+        refreshStageLayout();
+        return;
+      }
+      let ms = existingCam;
       if (!ms) {
-        ms = new MediaStream();
+        ms = incoming || new MediaStream();
         state.streams.set(remoteId, ms);
       }
       if (!ms.getTrackById(e.track.id)) ms.addTrack(e.track);
@@ -1056,6 +1179,17 @@
     const pc = state.pcs.get(remoteId);
     if (pc) { try { pc.close(); } catch (_) {} state.pcs.delete(remoteId); }
     state.streams.delete(remoteId);
+    state.screenSenders.delete(remoteId);
+  }
+
+  async function renegotiateAll() {
+    for (const [remoteId, pc] of state.pcs.entries()) {
+      try {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        sendWs({ type: "offer", to: remoteId, sdp: pc.localDescription });
+      } catch (_) {}
+    }
   }
 
   async function initiateOffer(remoteId) {
@@ -1106,7 +1240,7 @@
       tile.querySelector('[data-act="pin"]').addEventListener("click", (e) => { e.stopPropagation(); toggleSpotlight(peer.peerId); });
       tile.querySelector('[data-act="rename"]').addEventListener("click", (e) => {
         e.stopPropagation();
-        if (peer.peerId === state.myPeerId || state.isHost) openRenameModal(peer.peerId);
+        if (peer.peerId === state.myPeerId || isModerator()) openRenameModal(peer.peerId);
       });
       $("videoGrid").appendChild(tile);
     }
@@ -1123,19 +1257,20 @@
     tile.classList.toggle("sharing", Boolean(peer.sharing));
     tile.classList.toggle("speaking", Boolean(peer.speaking));
     tile.classList.toggle("has-vbg", Boolean(peer.vbg && peer.vbg !== "none") || (peer.peerId === state.myPeerId && state.vbgMode !== "none"));
-    const showPlaceholder = Boolean(peer.videoOff && !peer.sharing);
+    const showPlaceholder = Boolean(peer.videoOff);
     tile.querySelector(".tile-placeholder").classList.toggle("hidden", !showPlaceholder);
     tile.querySelector(".tile-placeholder .avatar-circle").textContent = initials(peer.name);
     tile.querySelector(".tile-placeholder .muted").textContent = peer.name;
     const renameBtn = tile.querySelector('[data-act="rename"]');
-    renameBtn.classList.toggle("hidden", peer.peerId !== state.myPeerId && !state.isHost);
+    renameBtn.classList.toggle("hidden", peer.peerId !== state.myPeerId && !isModerator());
 
     const badges = [
       peer.muted ? "🔇" : "",
       peer.handRaised ? "✋" : "",
+      peer.sharing ? "🖥️" : "",
       escapeHtml(peer.name),
       peer.peerId === state.myPeerId ? `(${tr("you")})` : "",
-      peer.isHost ? `★` : "",
+      peer.isHost ? `★` : (peer.isCoHost ? `☆` : ""),
     ].filter(Boolean).join(" ");
     tile.querySelector(".tile-label").innerHTML = badges;
   }
@@ -1157,18 +1292,60 @@
     const wrap = $("stageWrap");
     const spot = $("spotlightArea");
     const grid = $("videoGrid");
+    const scrStage = $("screenShareStage");
+    const wbStage = $("whiteboardStage");
     const allTiles = [...document.querySelectorAll(".video-tile")];
-    const isSpeaker = state.viewMode === "speaker" && allTiles.length > 0;
-    $("btnViewGallery").classList.toggle("active", !isSpeaker);
+
+    // Determine active shared screen stream (local or remote)
+    let activeSharerId = null;
+    let activeScrStream = null;
+    if (state.sharing && state.screenStream) {
+      activeSharerId = state.myPeerId;
+      activeScrStream = state.screenStream;
+    } else if (state.room?.screenSharerId && state.remoteScreenStreams.has(state.room.screenSharerId)) {
+      activeSharerId = state.room.screenSharerId;
+      activeScrStream = state.remoteScreenStreams.get(activeSharerId);
+    } else if (state.remoteScreenStreams.size > 0) {
+      const [firstId, firstStream] = state.remoteScreenStreams.entries().next().value;
+      activeSharerId = firstId;
+      activeScrStream = firstStream;
+    }
+
+    const wbOpen = window.WhiteboardEngine.isOpen();
+    const globalSpot = state.room?.spotlightId && state.peers.has(state.room.spotlightId) ? state.room.spotlightId : null;
+    const hasScreen = Boolean(activeSharerId && activeScrStream);
+    const isSpeaker = !hasScreen && !wbOpen && (state.viewMode === "speaker" || Boolean(globalSpot)) && allTiles.length > 0;
+    const useTopStrip = hasScreen || wbOpen || isSpeaker;
+
+    $("btnViewGallery").classList.toggle("active", !isSpeaker && !hasScreen && !wbOpen);
     $("btnViewSpeaker").classList.toggle("active", isSpeaker);
-    wrap.classList.toggle("speaker-mode", isSpeaker);
-    wrap.classList.toggle("gallery-mode", !isSpeaker);
+    wrap.classList.toggle("top-strip-mode", useTopStrip);
+    wrap.classList.toggle("gallery-mode", !useTopStrip);
+    $("btnStripLeft").classList.toggle("hidden", !useTopStrip);
+    $("btnStripRight").classList.toggle("hidden", !useTopStrip);
+
+    scrStage.classList.toggle("hidden", !hasScreen);
+    wbStage.classList.toggle("hidden", !wbOpen || hasScreen);
     spot.classList.toggle("hidden", !isSpeaker);
 
-    if (isSpeaker) {
-      const targetId = state.spotlightId && state.peers.has(state.spotlightId)
+    if (hasScreen) {
+      const sharer = state.peers.get(activeSharerId);
+      const sname = sharer ? sharer.name : "Presenter";
+      $("screenShareBannerText").textContent = state.brand === "bh"
+        ? `🖥️ Viendo pantalla de ${sname}`
+        : `🖥️ Viewing ${sname}'s Screen`;
+      const sv = $("screenShareVideo");
+      sv.muted = activeSharerId === state.myPeerId;
+      if (sv.srcObject !== activeScrStream) sv.srcObject = activeScrStream;
+      // Put ALL presenter & participant webcams in the TOP scrolling strip!
+      allTiles.forEach((t) => grid.appendChild(t));
+    } else if (wbOpen) {
+      allTiles.forEach((t) => grid.appendChild(t));
+      requestAnimationFrame(() => window.WhiteboardEngine.resize());
+    } else if (isSpeaker) {
+      const targetId = globalSpot || (state.spotlightId && state.peers.has(state.spotlightId)
         ? state.spotlightId
-        : (allTiles.find((t) => t.dataset.peer !== state.myPeerId)?.dataset.peer || state.myPeerId);
+        : (allTiles.find((t) => t.dataset.peer !== state.myPeerId)?.dataset.peer || state.myPeerId));
       allTiles.forEach((t) => {
         if (t.dataset.peer === targetId) spot.appendChild(t);
         else grid.appendChild(t);
@@ -1190,23 +1367,34 @@
 
   function renderParticipants() {
     const list = [...state.peers.values()];
+    const mod = isModerator();
+    const es = state.brand === "bh";
     $("badgePeople").textContent = String(list.length);
     $("tabPeopleCount").textContent = String(list.length);
+    $("btnReclaimHost").classList.toggle("hidden", !(state.hostAuthed && !state.isHost));
 
     $("peopleList").innerHTML = list.map((p) => {
       const isMe = p.peerId === state.myPeerId;
-      const canRename = isMe || state.isHost;
+      const canRename = isMe || mod;
+      const isSpot = state.room?.spotlightId === p.peerId;
       return `<div class="person-row">
         <div>
           <strong>${escapeHtml(p.name)}</strong>
           ${isMe ? `<span class="muted">(${tr("you")})</span>` : ""}
-          ${p.isHost ? `<span class="status-pill info">${tr("host")}</span>` : ""}
-          ${p.muted ? "🔇" : "🎙️"} ${p.videoOff ? "🚫" : "📷"} ${p.handRaised ? "✋" : ""}
+          ${p.isHost ? `<span class="status-pill info">★ ${tr("host")}</span>` : ""}
+          ${p.isCoHost ? `<span class="status-pill cohost">☆ ${tr("cohost")}</span>` : ""}
+          ${p.muted ? "🔇" : "🎙️"} ${p.videoOff ? "🚫" : "📷"} ${p.handRaised ? "✋" : ""} ${p.sharing ? "🖥️" : ""}
         </div>
         <div class="person-actions">
-          ${canRename ? `<button class="btn btn-ghost btn-xs" data-p-rename="${escapeHtml(p.peerId)}" title="Rename">✏️</button>` : ""}
-          ${state.isHost && !isMe ? `<button class="btn btn-ghost btn-xs" data-p-mute="${escapeHtml(p.peerId)}" title="Mute">🔇</button>` : ""}
-          ${state.isHost && !isMe ? `<button class="btn btn-danger btn-xs" data-p-kick="${escapeHtml(p.peerId)}" title="Remove">✕</button>` : ""}
+          ${!isMe ? `<button class="btn btn-ghost btn-xs" data-p-dm="${escapeHtml(p.peerId)}" title="${es ? "Mensaje privado" : "Direct Message"}">💬</button>` : ""}
+          ${mod ? `<button class="btn btn-ghost btn-xs" data-p-spot="${escapeHtml(p.peerId)}" title="${isSpot ? (es ? "Quitar destacado" : "Remove Spotlight") : (es ? "Destacar para todos" : "Spotlight for Everyone")}">${isSpot ? "📌✓" : "📌"}</button>` : ""}
+          ${canRename ? `<button class="btn btn-ghost btn-xs" data-p-rename="${escapeHtml(p.peerId)}" title="${es ? "Renombrar" : "Rename"}">✏️</button>` : ""}
+          ${mod && !isMe ? `<button class="btn btn-ghost btn-xs" data-p-mute="${escapeHtml(p.peerId)}" title="${p.muted ? (es ? "Pedir activar mic" : "Ask to Unmute") : (es ? "Silenciar" : "Mute")}">${p.muted ? "🎙️?" : "🔇"}</button>` : ""}
+          ${mod && !isMe && !p.isHost ? `<button class="btn btn-ghost btn-xs" data-p-stopvid="${escapeHtml(p.peerId)}" title="${es ? "Apagar cámara" : "Stop Video"}">📷✕</button>` : ""}
+          ${mod && p.handRaised ? `<button class="btn btn-ghost btn-xs" data-p-lower="${escapeHtml(p.peerId)}" title="${es ? "Bajar mano" : "Lower Hand"}">✋↓</button>` : ""}
+          ${state.isHost && !isMe ? `<button class="btn btn-ghost btn-xs" data-p-cohost="${escapeHtml(p.peerId)}" data-cur-cohost="${p.isCoHost ? "1" : "0"}" title="${p.isCoHost ? (es ? "Quitar Coanfitrión" : "Remove Co-Host") : (es ? "Hacer Coanfitrión" : "Make Co-Host")}">${p.isCoHost ? "☆✕" : "☆+"}</button>` : ""}
+          ${state.isHost && !isMe ? `<button class="btn btn-ghost btn-xs" data-p-makehost="${escapeHtml(p.peerId)}" title="${es ? "Transferir Anfitrión" : "Make Host"}">👑</button>` : ""}
+          ${mod && !isMe && !p.isHost ? `<button class="btn btn-danger btn-xs" data-p-kick="${escapeHtml(p.peerId)}" title="${es ? "Retirar" : "Remove"}">✕</button>` : ""}
         </div>
       </div>`;
     }).join("");
@@ -1216,13 +1404,13 @@
     const prev = sel.value;
     sel.innerHTML = `<option value="">${tr("everyone")}</option>` + list
       .filter((p) => p.peerId !== state.myPeerId)
-      .map((p) => `<option value="${escapeHtml(p.peerId)}">DM: ${escapeHtml(p.name)}</option>`).join("");
+      .map((p) => `<option value="${escapeHtml(p.peerId)}">DM: ${escapeHtml(p.name)}${p.isHost ? " (★)" : p.isCoHost ? " (☆)" : ""}</option>`).join("");
     if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
   }
 
   function renderWaitingQueue() {
     const q = state.waitingQueue || [];
-    const hasQ = state.isHost && q.length > 0;
+    const hasQ = isModerator() && q.length > 0;
     $("waitingBanner").classList.toggle("hidden", !hasQ);
     $("waitingQueueSection").classList.toggle("hidden", !hasQ);
     if (!hasQ) return;
@@ -1240,13 +1428,31 @@
   }
 
   function appendChatMessage(m) {
+    state.chatLog.push(m);
     const el = document.createElement("div");
     el.className = "chat-msg" + (m.to ? " dm" : "");
     const t = new Date(m.ts || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    const dmTag = m.to ? ` → ${escapeHtml(m.toName || "DM")} (DM)` : "";
-    el.innerHTML = `<div class="chat-msg-head"><strong>${escapeHtml(m.name)}${dmTag}</strong><span>${t}</span></div><div>${escapeHtml(m.text)}</div>`;
+    const dmTag = m.to ? ` → ${escapeHtml(m.toName || "DM")} (${state.brand === "bh" ? "Privado" : "Private DM"})` : "";
+    const replyPeer = m.from !== state.myPeerId ? m.from : (m.to || "");
+    const senderHtml = replyPeer
+      ? `<button type="button" class="chat-sender-btn" data-p-dm="${escapeHtml(replyPeer)}" title="Click to DM">${escapeHtml(m.name)}${dmTag}</button>`
+      : `<strong>${escapeHtml(m.name)}${dmTag}</strong>`;
+    el.innerHTML = `<div class="chat-msg-head">${senderHtml}<span>${t}</span></div><div>${escapeHtml(m.text)}</div>`;
     $("chatMessages").appendChild(el);
     $("chatMessages").scrollTop = $("chatMessages").scrollHeight;
+  }
+
+  function saveChatTranscript() {
+    const lines = state.chatLog.map((m) => {
+      const t = new Date(m.ts || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      const to = m.to ? ` -> ${m.toName || m.to} [DM]` : " -> Everyone";
+      return `[${t}] ${m.name}${to}: ${m.text}`;
+    });
+    const blob = new Blob([lines.join("\n") + "\n"], { type: "text/plain;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `chat-${state.room?.code || "meeting"}-${Date.now()}.txt`;
+    a.click();
   }
 
   function updateChatBadges() {
@@ -1255,6 +1461,20 @@
     b2.textContent = String(state.unreadChat);
     b1.classList.toggle("hidden", state.unreadChat === 0);
     b2.classList.toggle("hidden", state.unreadChat === 0);
+  }
+
+  function updateWbUI() {
+    const open = window.WhiteboardEngine.isOpen();
+    const allowAll = window.WhiteboardEngine.isAllowAll();
+    const es = state.brand === "bh";
+    $("btnWhiteboard").classList.toggle("active-on", open);
+    $("wbReadOnlyBadge").classList.toggle("hidden", isModerator() || allowAll);
+    const btnAllow = $("btnWbAllowAll");
+    if (btnAllow) {
+      btnAllow.textContent = allowAll
+        ? (es ? "✏️ Todos dibujan" : "✏️ All Can Draw")
+        : (es ? "🔒 Solo Anfitriones" : "🔒 Hosts Only");
+    }
   }
 
   function updateRoomBadges() {
@@ -1274,10 +1494,28 @@
     $("secToggleLock").textContent = state.room.locked
       ? (es ? "🔓 Desbloquear Reunión" : "🔓 Unlock Meeting")
       : (es ? "🔒 Bloquear Reunión" : "🔒 Lock Meeting");
+    $("secToggleMuteEntry").textContent = state.room.muteOnEntry
+      ? (es ? "✓ Silenciar al entrar: SÍ" : "✓ Mute Upon Entry: ON")
+      : (es ? "🎙️ Silenciar al entrar: NO" : "🎙️ Mute Upon Entry: OFF");
+    $("secTogglePartShare").textContent = state.room.allowParticipantShare
+      ? (es ? "🖥️ Compartir pantalla: Todos" : "🖥️ Share Screen: All Participants")
+      : (es ? "🔒 Compartir pantalla: Solo Anfitrión/Coanfitrión" : "🔒 Share Screen: Host & Co-Hosts Only");
+    $("secToggleWbAll").textContent = state.room.wbAllowAll
+      ? (es ? "📝 Pizarra: Todos pueden dibujar" : "📝 Whiteboard: Everyone Can Draw")
+      : (es ? "📝 Pizarra: Solo Anfitrión/Coanfitrión" : "📝 Whiteboard: Host & Co-Hosts Only");
+    const pol = state.room.chatPolicy || "everyone";
+    const polMap = es
+      ? { everyone: "Todos y Privados (DM)", public_only: "Solo Público (sin DM)", hosts_only: "Solo Anfitrión/Coanfitrión", disabled: "Desactivado" }
+      : { everyone: "Everyone & Member DMs", public_only: "Public Only (no DMs)", hosts_only: "Host & Co-Hosts Only", disabled: "Disabled" };
+    $("secCycleChat").textContent = `💬 Chat: ${polMap[pol] || pol}`;
+    $("chatPolicyNotice").textContent = `Chat: ${polMap[pol] || pol}`;
   }
 
   function updateHostUI() {
+    const mod = isModerator();
     document.querySelectorAll(".host-only").forEach((el) => el.classList.toggle("hidden", !state.isHost));
+    document.querySelectorAll(".mod-only").forEach((el) => el.classList.toggle("hidden", !mod));
+    $("btnReclaimHost").classList.toggle("hidden", !(state.hostAuthed && !state.isHost));
   }
 
   function updateCallLabels() {
@@ -1324,25 +1562,51 @@
     sendWs({ type: "state", videoOff: state.videoOff });
   }
 
-  async function toggleScreenShare() {
-    if (state.sharing) {
+  async function toggleScreenShare(forceStop = false) {
+    if (state.sharing || forceStop) {
       if (state.screenStream) state.screenStream.getTracks().forEach((t) => t.stop());
+      for (const [remoteId, senders] of state.screenSenders.entries()) {
+        const pc = state.pcs.get(remoteId);
+        if (pc) {
+          for (const s of senders) { try { pc.removeTrack(s); } catch (_) {} }
+        }
+      }
+      state.screenSenders.clear();
       state.screenStream = null;
       state.sharing = false;
-      await rebuildLocalOutgoingStream();
       updateCallLabels();
-      sendWs({ type: "state", sharing: false });
+      sendWs({ type: "screen_share", active: false, streamId: "" });
+      await renegotiateAll();
+      refreshStageLayout();
+      return;
+    }
+    if (state.room && !state.room.allowParticipantShare && !isModerator()) {
+      toast(state.brand === "bh" ? "Solo el anfitrión y coanfitriones pueden compartir pantalla." : "Only Host & Co-Hosts can share screen.");
       return;
     }
     try {
       const ds = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
       state.screenStream = ds;
       state.sharing = true;
-      ds.getVideoTracks()[0].onended = () => { if (state.sharing) toggleScreenShare(); };
-      await rebuildLocalOutgoingStream();
+      ds.getVideoTracks()[0].onended = () => { if (state.sharing) toggleScreenShare(true); };
+      sendWs({ type: "screen_share", active: true, streamId: ds.id });
+      for (const [remoteId, pc] of state.pcs.entries()) {
+        const added = [];
+        for (const t of ds.getTracks()) added.push(pc.addTrack(t, ds));
+        state.screenSenders.set(remoteId, added);
+      }
+      await renegotiateAll();
       updateCallLabels();
-      sendWs({ type: "state", sharing: true });
+      refreshStageLayout();
     } catch (_) {}
+  }
+
+  function toggleWhiteboard() {
+    if (!isModerator()) {
+      toast(state.brand === "bh" ? "Solo el anfitrión o coanfitrión puede abrir/cerrar la pizarra." : "Only Host or Co-Host can open/close the Whiteboard.");
+      return;
+    }
+    sendWs({ type: window.WhiteboardEngine.isOpen() ? "wb_close" : "wb_open" });
   }
 
   function openRenameModal(peerId) {
@@ -1377,8 +1641,17 @@
       const draw = () => {
         ctx.fillStyle = "#0b111c";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
+        const scrVid = $("screenShareVideo");
+        const scrStageVisible = !$("screenShareStage").classList.contains("hidden") && scrVid && scrVid.readyState >= 2 && scrVid.videoWidth > 0;
+        const wbOpen = window.WhiteboardEngine.isOpen() && !$("whiteboardStage").classList.contains("hidden");
         const vids = [...document.querySelectorAll("#callView .video-tile video")].filter((v) => v.readyState >= 2 && v.videoWidth > 0);
-        if (vids.length === 0) {
+        if (scrStageVisible) {
+          ctx.drawImage(scrVid, 0, 0, canvas.width, canvas.height);
+          if (vids[0]) ctx.drawImage(vids[0], canvas.width - 252, 16, 236, 134);
+        } else if (wbOpen && window.WhiteboardEngine.getCanvas()) {
+          ctx.drawImage(window.WhiteboardEngine.getCanvas(), 0, 0, canvas.width, canvas.height);
+          if (vids[0]) ctx.drawImage(vids[0], canvas.width - 252, 16, 236, 134);
+        } else if (vids.length === 0) {
           ctx.fillStyle = "#f3f6fb";
           ctx.font = "bold 38px Segoe UI, sans-serif";
           ctx.textAlign = "center";
@@ -1560,11 +1833,21 @@
   function teardownCall(sendLeave = true) {
     if (state.recActive) stopRecording();
     if (state.liveActive) stopLiveBroadcast();
+    if (state.sharing && state.screenStream) {
+      state.screenStream.getTracks().forEach((t) => t.stop());
+      state.screenStream = null;
+      state.sharing = false;
+    }
     if (sendLeave) sendWs({ type: "leave" });
     if (state.ws) { try { state.ws.close(); } catch (_) {} state.ws = null; }
     for (const id of [...state.pcs.keys()]) closePeerPc(id);
     state.peers.clear();
+    state.remoteScreenStreams.clear();
+    state.screenSenders.clear();
     state.waitingQueue = [];
+    state.isHost = false;
+    state.isCoHost = false;
+    window.WhiteboardEngine.applyState({ open: false, allowAll: false, strokes: [] });
     clearInterval(state.callTimerId);
     closeAllPopovers();
     $("callView").classList.add("hidden");
@@ -1731,12 +2014,58 @@
       }
       if (t.dataset.cam) { state.selectedCamId = t.dataset.cam; closeAllPopovers(); initPreviewMedia(); return; }
       if (t.dataset.mic) { state.selectedMicId = t.dataset.mic; closeAllPopovers(); initPreviewMedia(); return; }
+      if (t.dataset.pDm) {
+        openPanel("chat");
+        const sel = $("selChatTarget");
+        if ([...sel.options].some((o) => o.value === t.dataset.pDm)) sel.value = t.dataset.pDm;
+        $("inpChat").focus();
+        return;
+      }
+      if (t.dataset.pSpot) {
+        const cur = state.room?.spotlightId === t.dataset.pSpot ? "" : t.dataset.pSpot;
+        sendWs({ type: "host_spotlight", peerId: cur });
+        return;
+      }
       if (t.dataset.pRename) { openRenameModal(t.dataset.pRename); return; }
-      if (t.dataset.pMute) { sendWs({ type: "host_mute", peerId: t.dataset.pMute }); return; }
+      if (t.dataset.pMute) {
+        const p = state.peers.get(t.dataset.pMute);
+        sendWs({ type: (p && p.muted) ? "host_ask_unmute" : "host_mute", peerId: t.dataset.pMute });
+        return;
+      }
+      if (t.dataset.pStopvid) { sendWs({ type: "host_stop_video", peerId: t.dataset.pStopvid }); return; }
+      if (t.dataset.pLower) { sendWs({ type: "host_lower_hand", peerId: t.dataset.pLower }); return; }
+      if (t.dataset.pCohost) {
+        const isCur = t.dataset.curCohost === "1";
+        sendWs({ type: isCur ? "remove_cohost" : "make_cohost", peerId: t.dataset.pCohost });
+        return;
+      }
+      if (t.dataset.pMakehost) {
+        const p = state.peers.get(t.dataset.pMakehost);
+        const ok = window.confirm(state.brand === "bh"
+          ? `¿Transferir el rol de Anfitrión a ${p?.name || ""}? Tú pasarás a Coanfitrión.`
+          : `Transfer Host role to ${p?.name || ""}? You will remain Co-Host.`);
+        if (ok) sendWs({ type: "make_host", peerId: t.dataset.pMakehost });
+        return;
+      }
       if (t.dataset.pKick) { sendWs({ type: "host_kick", peerId: t.dataset.pKick }); return; }
       if (t.dataset.wAdmit) { sendWs({ type: "admit", peerId: t.dataset.wAdmit }); return; }
       if (t.dataset.wDeny) { sendWs({ type: "deny", peerId: t.dataset.wDeny }); return; }
       if (t.dataset.emoji) { sendWs({ type: "reaction", emoji: t.dataset.emoji }); closeAllPopovers(); return; }
+      if (t.dataset.wbTool) {
+        document.querySelectorAll(".wb-tool").forEach((b) => b.classList.toggle("active", b === t));
+        window.WhiteboardEngine.setTool(t.dataset.wbTool);
+        return;
+      }
+      if (t.dataset.wbColor) {
+        document.querySelectorAll(".wb-col").forEach((b) => b.classList.toggle("active", b === t));
+        window.WhiteboardEngine.setColor(t.dataset.wbColor);
+        return;
+      }
+      if (t.dataset.wbSize) {
+        document.querySelectorAll(".wb-sz").forEach((b) => b.classList.toggle("active", b === t));
+        window.WhiteboardEngine.setWidth(Number(t.dataset.wbSize));
+        return;
+      }
     });
 
     // Custom virtual background file upload
@@ -1788,6 +2117,41 @@
       $("inpChat").value = "";
     });
 
+    // Top filmstrip scroll arrows & horizontal mouse-wheel scrolling
+    $("btnStripLeft").addEventListener("click", () => { $("videoGrid").scrollBy({ left: -240, behavior: "smooth" }); });
+    $("btnStripRight").addEventListener("click", () => { $("videoGrid").scrollBy({ left: 240, behavior: "smooth" }); });
+    $("videoGrid").addEventListener("wheel", (e) => {
+      if ($("stageWrap").classList.contains("top-strip-mode") && Math.abs(e.deltaY) > 0) {
+        e.preventDefault();
+        $("videoGrid").scrollLeft += e.deltaY;
+      }
+    }, { passive: false });
+
+    // Shared Screen controls
+    $("btnScreenFit").addEventListener("click", () => {
+      $("screenShareVideo").closest(".screen-video-wrap").classList.toggle("fill-mode");
+    });
+    $("btnStopRemoteShare").addEventListener("click", () => sendWs({ type: "host_stop_share" }));
+
+    // Whiteboard toolbar controls
+    window.WhiteboardEngine.init($("wbCanvas"), sendWs, () => isModerator() || window.WhiteboardEngine.isAllowAll());
+    $("btnWhiteboard").addEventListener("click", toggleWhiteboard);
+    $("btnWbUndo").addEventListener("click", () => sendWs({ type: "wb_undo" }));
+    $("btnWbClearMine").addEventListener("click", () => sendWs({ type: "wb_clear", scope: "mine" }));
+    $("btnWbClearAll").addEventListener("click", () => sendWs({ type: "wb_clear", scope: "all" }));
+    $("btnWbAllowAll").addEventListener("click", () => sendWs({ type: "wb_settings", allowAll: !window.WhiteboardEngine.isAllowAll() }));
+    $("btnWbTheme").addEventListener("click", () => sendWs({ type: "wb_settings", theme: window.WhiteboardEngine.getTheme() === "dark" ? "light" : "dark" }));
+    $("btnWbSave").addEventListener("click", () => window.WhiteboardEngine.downloadPng());
+    $("btnWbClose").addEventListener("click", () => sendWs({ type: "wb_close" }));
+
+    // Reclaim Host, Save Chat, Ask-to-Unmute
+    $("btnReclaimHost").addEventListener("click", () => sendWs({ type: "reclaim_host" }));
+    $("btnSaveChat").addEventListener("click", saveChatTranscript);
+    $("btnAcceptUnmute").addEventListener("click", () => {
+      closeModal("modalAskUnmute");
+      if (state.muted) toggleMic(false);
+    });
+
     // Zoom Bottom Bar
     $("btnMic").addEventListener("click", () => toggleMic());
     $("btnMicMenu").addEventListener("click", () => { populateDevices(); togglePopover("popAudio"); });
@@ -1803,7 +2167,27 @@
       sendWs({ type: "host_settings", locked: !state.room?.locked });
       closeAllPopovers();
     });
+    $("secToggleMuteEntry").addEventListener("click", () => {
+      sendWs({ type: "host_settings", muteOnEntry: !state.room?.muteOnEntry });
+      closeAllPopovers();
+    });
+    $("secTogglePartShare").addEventListener("click", () => {
+      sendWs({ type: "host_settings", allowParticipantShare: !state.room?.allowParticipantShare });
+      closeAllPopovers();
+    });
+    $("secToggleWbAll").addEventListener("click", () => {
+      sendWs({ type: "host_settings", wbAllowAll: !state.room?.wbAllowAll });
+      closeAllPopovers();
+    });
+    $("secCycleChat").addEventListener("click", () => {
+      const order = ["everyone", "public_only", "hosts_only", "disabled"];
+      const cur = state.room?.chatPolicy || "everyone";
+      const nxt = order[(order.indexOf(cur) + 1) % order.length];
+      sendWs({ type: "host_settings", chatPolicy: nxt });
+    });
     $("secMuteAll").addEventListener("click", () => { sendWs({ type: "host_mute_all" }); closeAllPopovers(); });
+    $("secLowerHands").addEventListener("click", () => { sendWs({ type: "host_lower_all_hands" }); closeAllPopovers(); });
+    $("secClearSpot").addEventListener("click", () => { sendWs({ type: "host_spotlight", peerId: "" }); closeAllPopovers(); });
     $("secCopyInvite").addEventListener("click", () => {
       if (state.room) copyText(buildFullInviteText(state.room.title, state.room.code, "", state.brand), tr("copy_invite") + " ✓");
       closeAllPopovers();
@@ -1817,7 +2201,7 @@
       if (state.panelOpen && state.panelTab === "chat") { state.panelOpen = false; $("sidePanel").classList.add("hidden"); }
       else openPanel("chat");
     });
-    $("btnShare").addEventListener("click", toggleScreenShare);
+    $("btnShare").addEventListener("click", () => toggleScreenShare(false));
     $("btnRecord").addEventListener("click", () => state.recActive ? stopRecording() : startRecording());
     $("btnPauseRec").addEventListener("click", pauseResumeRecording);
     $("btnLive").addEventListener("click", () => openModal("modalLive"));

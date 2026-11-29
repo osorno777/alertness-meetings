@@ -23,9 +23,11 @@ from typing import Any
 from xml.sax.saxutils import escape as xml_esc
 
 BASE_DIR = Path(__file__).resolve().parent
+DATA_DIR = Path(os.environ.get("MEETINGS_DATA_DIR", "").strip() or str(BASE_DIR))
+DATA_DIR.mkdir(parents=True, exist_ok=True)
 RECORDINGS_DIR = BASE_DIR / "recordings"
 RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
-INTEGRATIONS_FILE = BASE_DIR / "integrations.json"
+INTEGRATIONS_FILE = DATA_DIR / "integrations.json"
 
 
 def find_ffmpeg() -> str | None:
