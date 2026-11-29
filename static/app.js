@@ -1746,14 +1746,47 @@
     }
   }
 
+  // Reactions with words (John 29 Nov: church and business meetings), shown under the emoji on the tile
+  const REACTION_LABELS = {
+    "👍": ["Me gusta", "Like"],
+    "👏": ["Aplausos", "Applause"],
+    "❤️": ["Con cariño", "Love it"],
+    "😂": ["Risa", "Laughing"],
+    "🙏": ["Orando", "Praying"],
+    "🎉": ["¡Celebremos!", "Celebrate"],
+    "🙌": ["¡Amén!", "Amen!"],
+    "😔": ["Convicto de pecado", "Convicted of sin"],
+    "😢": ["Triste", "Sad"],
+    "😍": ["Enamorado", "In love"],
+    "😃": ["Encantado", "Delighted"],
+    "📖": ["Estudioso", "Studious"],
+    "🤨": ["Dudoso", "Questionable"],
+    "❓": ["Tengo una pregunta", "I have a question"],
+    "🙋": ["Quiero hablar", "I'd like to speak"],
+    "🤔": ["Pensativo", "Thinking"],
+    "✅": ["De acuerdo", "Agree"],
+    "❌": ["En desacuerdo", "Disagree"],
+    "💡": ["¡Buena idea!", "Good idea"],
+    "😴": ["Aburrido", "Bored"],
+    "☕": ["Necesito una pausa", "Need a break"],
+    "🔇": ["No se escucha", "Can't hear you"]
+  };
+
   function showTileReaction(peerId, emoji) {
     const tile = document.querySelector(`.video-tile[data-peer="${peerId}"]`);
     if (!tile) return;
     const el = document.createElement("div");
     el.className = "tile-reaction";
     el.textContent = emoji;
+    const lbl = REACTION_LABELS[emoji];
+    if (lbl) {
+      const t = document.createElement("span");
+      t.className = "tile-reaction-label";
+      t.textContent = state.brand === "bh" ? lbl[0] : lbl[1];
+      el.appendChild(t);
+    }
     tile.appendChild(el);
-    setTimeout(() => el.remove(), 2700);
+    setTimeout(() => el.remove(), lbl ? 3400 : 2700);
   }
 
   function renderParticipants() {

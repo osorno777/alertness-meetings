@@ -457,6 +457,10 @@ html[data-brand="bh"] .clock-card { background: linear-gradient(135deg, #2b2616,
   border: 1px solid rgba(255,255,255,.18); background: rgba(7,12,21,.78); color: #fff;
   border-radius: 7px; padding: 4px 8px; font-size: .74rem; cursor: pointer;
 }
+.tile-reaction-label {
+  display: block; font-size: .8rem; font-weight: 600; margin-top: 2px; padding: 2px 8px; border-radius: 10px;
+  background: rgba(0, 0, 0, .65); color: #fff; white-space: nowrap; text-align: center;
+}
 .tile-reaction {
   position: absolute; top: 12px; left: 14px; font-size: 2.3rem;
   animation: floatUp 2.6s ease-out forwards; pointer-events: none;
@@ -560,7 +564,7 @@ html[data-brand="bh"] .clock-card { background: linear-gradient(135deg, #2b2616,
 }
 .pop-item:hover { background: rgba(255,255,255,.09); }
 .pop-item.selected { background: rgba(45,140,255,.22); color: #93c5fd; font-weight: 700; }
-.react-row { display: flex; gap: 6px; justify-content: center; }
+.react-row { display: grid; grid-template-columns: repeat(6, 42px); gap: 6px; justify-content: center; }
 .react-btn {
   border: none; background: var(--bg2); font-size: 1.4rem; width: 42px; height: 42px;
   border-radius: 10px; cursor: pointer; transition: transform .12s;
