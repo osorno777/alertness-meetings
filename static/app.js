@@ -982,7 +982,7 @@
             <option value="youtube"${s.platform === "youtube" ? " selected" : ""}>YouTube</option>
             <option value="facebook"${s.platform === "facebook" ? " selected" : ""}>Facebook</option>
             <option value="ivoox"${s.platform === "ivoox" ? " selected" : ""}>iVoox</option>
-            <option value="rtmp"${s.platform === "rtmp" ? " selected" : ""}>RTMP (otro)</option>
+            <option value="rtmp"${s.platform === "rtmp" ? " selected" : ""}>${state.brand === "bh" ? "RTMP (otro)" : "RTMP (other)"}</option>
             <option value="odysee"${s.platform === "odysee" ? " selected" : ""}>Odysee</option>
             <option value="bitchute"${s.platform === "bitchute" ? " selected" : ""}>BitChute</option>
             <option value="rumble"${s.platform === "rumble" ? " selected" : ""}>Rumble</option>
@@ -997,7 +997,7 @@
         <input data-cfld="url" type="text" value="${escapeHtml(s.url || "")}" placeholder="Public Channel / Page URL (https://...)" />
         <div class="field-2col">
           <input data-cfld="rtmp_url" type="text" value="${escapeHtml(s.rtmp_url || "")}" placeholder="${state.brand === "bh" ? "URL del servidor (del panel En Vivo de la plataforma; opcional en YouTube/Facebook/Twitch)" : "Server URL (from the platform's Go Live page; optional for YouTube/Facebook/Twitch)"}" />
-          <input data-cfld="stream_key" type="password" value="" placeholder="${s.stream_key_set ? `Saved (${s.stream_key_masked})` : "Stream Key"}" autocomplete="off" />
+          <input data-cfld="stream_key" type="password" value="" placeholder="${s.stream_key_set ? `Saved (${escapeHtml(s.stream_key_masked)})` : "Stream Key"}" autocomplete="off" />
         </div>
       </div>`).join("");
   }

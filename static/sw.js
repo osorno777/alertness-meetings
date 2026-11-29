@@ -13,5 +13,6 @@ self.addEventListener("activate", (e) => {
 });
 self.addEventListener("fetch", (e) => {
   if (e.request.method !== "GET" || e.request.url.includes("/api/") || e.request.url.includes("/ws")) return;
+  if (new URL(e.request.url).origin !== self.location.origin) return;  // CDN files keep their own (immutable) caching
   e.respondWith(fetch(e.request, { cache: "no-store" }).catch(() => caches.match(e.request)));
 });

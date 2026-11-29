@@ -49,21 +49,33 @@ window.VirtualBgEngine = (() => {
   async function ensureTasksSegmenter() {
     if (tasksSeg || tasksLoading || tasksFailed) return;
     tasksLoading = true;
-    try {
+    const load = (async () => {
       const vision = await import(`${TASKS_BASE}/vision_bundle.mjs`);
       const fileset = await vision.FilesetResolver.forVisionTasks(`${TASKS_BASE}/wasm`);
-      const opts = (delegate) => ({
-        baseOptions: { modelAssetPath: TASKS_MODEL, delegate },
+      // CPU (WebAssembly SIMD): does not depend on the graphics driver (the GPU path stalled for seconds on
+      // software-rendered browsers). Fed a small 320x180 frame (the model works at 256x256 anyway).
+      return vision.ImageSegmenter.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: TASKS_MODEL, delegate: "CPU" },
         runningMode: "VIDEO", outputConfidenceMasks: true, outputCategoryMask: false,
       });
-      // CPU (WebAssembly SIMD): the selfie model is tiny (256x256), a few ms per run on an ordinary processor, and it
-      // does not depend on the graphics driver (the GPU path stalled for seconds on software-rendered browsers).
-      tasksSeg = await vision.ImageSegmenter.createFromOptions(fileset, opts("CPU"));
+    })();
+    // A CDN or model download that hangs must not leave the oval cut-out forever: 20 s, then the legacy model.
+    const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error("tasks load timeout")), 20000));
+    try {
+      tasksSeg = await Promise.race([load, timeout]);
     } catch (_) {
+      load.then((s) => { try { s && s.close(); } catch (_) {} }).catch(() => {});  // a late arrival is closed
       tasksFailed = true;     // fall back to the legacy model
       ensureMediaPipe();
     }
     tasksLoading = false;
+  }
+
+  function dropTasksSegmenter() {
+    try { tasksSeg && tasksSeg.close(); } catch (_) {}  // free its WASM instance (a failed graph never recovers)
+    tasksSeg = null;
+    tasksFailed = true;
+    ensureMediaPipe();
   }
 
   function ensureMediaPipe() {
@@ -133,6 +145,7 @@ window.VirtualBgEngine = (() => {
   let maskChannel = null;  // 3 = alpha, 0 = red; chosen from the first informative mask
   let hardCanvas = null, hardCtx = null;
   let prevConf = null;     // previous smoothed confidence (Float32Array), same size as the mask
+  let hardImg = null;      // reused ImageData for the hardened mask
 
   // Confidence (0..1 per mask pixel) -> temporally smoothed -> hardened alpha mask on hardCanvas.
   function maskFromConfidence(conf, mw, mh) {
@@ -142,7 +155,8 @@ window.VirtualBgEngine = (() => {
     }
     if (hardCanvas.width !== mw || hardCanvas.height !== mh) { hardCanvas.width = mw; hardCanvas.height = mh; prevConf = null; }
     if (!prevConf || prevConf.length !== conf.length) prevConf = new Float32Array(conf);
-    const img = hardCtx.createImageData(mw, mh);
+    if (!hardImg || hardImg.width !== mw || hardImg.height !== mh) hardImg = hardCtx.createImageData(mw, mh);
+    const img = hardImg;
     const d = img.data;
     const span = MASK_HI - MASK_LO;
     for (let i = 0, j = 0; i < conf.length; i++, j += 4) {
@@ -247,12 +261,24 @@ window.VirtualBgEngine = (() => {
   let segCostMs = 0;          // smoothed cost of one model run on THIS machine
   let segInterval = 66;       // ms between model runs; adapts so drawing keeps camera speed
 
+  let smallCanvas = null, smallCtx = null;
+
+  function smallFrame() {
+    if (!smallCanvas) {
+      smallCanvas = document.createElement("canvas");
+      smallCanvas.width = 320; smallCanvas.height = 180;
+      smallCtx = smallCanvas.getContext("2d", { willReadFrequently: true });
+    }
+    smallCtx.drawImage(srcVideo, 0, 0, smallCanvas.width, smallCanvas.height);
+    return smallCanvas;
+  }
+
   function runTasksSegmenter(now) {
     // segmentForVideo is synchronous with a callback; masks are only valid inside it, so copy the numbers out.
     // It runs on the page's own thread, so a slow machine (no GPU) must run it less often or the video stutters:
     // spend at most ~1/3 of the time in the model (fast GPU: ~15 runs/s; software-only: ~2-4 runs/s, video still smooth).
     const t0 = performance.now();
-    tasksSeg.segmentForVideo(srcVideo, now, (result) => {
+    tasksSeg.segmentForVideo(smallFrame(), now, (result) => {
       const m = result && result.confidenceMasks && result.confidenceMasks[0];
       if (!m) return;
       lastMask = maskFromConfidence(m.getAsFloat32Array(), m.width, m.height);
@@ -274,7 +300,7 @@ window.VirtualBgEngine = (() => {
     if (tasksSeg) {
       if (now - lastSegAt >= segInterval) {
         lastSegAt = now;
-        try { runTasksSegmenter(now); } catch (_) { tasksSeg = null; tasksFailed = true; ensureMediaPipe(); }
+        try { runTasksSegmenter(now); } catch (_) { dropTasksSegmenter(); }
       }
       return;
     }

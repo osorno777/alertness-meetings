@@ -1576,6 +1576,10 @@ async def handle_ws_stream(request: web.Request) -> web.WebSocketResponse:
                     }.get(plat, "")  # the others: Server URL from the platform's own live dashboard
                     base_rtmp = str(c.get("rtmp_url") or default_base).rstrip("/")
                     key = str(override_keys.get(did_s) or c.get("stream_key") or "").strip()
+                    if not base_rtmp or not (key or plat == "rtmp"):
+                        await send_json(ws, {"type": "stream_error", "message":
+                                             f"'{str(c.get('name') or did_s)[:40]}': add the Server URL and Stream Key from that platform's Go Live page."})
+                        return ws
                     if base_rtmp and (key or plat == "rtmp"):
                         if key and not _safe_stream_key(key):
                             await send_json(ws, {"type": "stream_error", "message": "Invalid custom stream key."})
@@ -2428,7 +2432,7 @@ def _csp(request: web.Request) -> str:
     return "; ".join([
         "default-src 'self'",
         "script-src 'self' https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation@0.1.1675465747/"
-        " https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/ 'wasm-unsafe-eval' 'unsafe-eval'",
+        " https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/ 'wasm-unsafe-eval'",
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: blob:",
         "media-src 'self' data: blob:",
