@@ -2,6 +2,7 @@ aiohttp>=3.10,<4.0
 cryptography>=43.0
 Pillow>=10.0
 requests>=2.31
+PyMuPDF>=1.24  # PDF slides (hymnal pages, Greek/Hebrew sheets) are rendered to PNG on the server
 
 # Optional: automatic post-recording YouTube Data API v3 upload
 # google-api-python-client>=2.140
