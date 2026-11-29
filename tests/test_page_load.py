@@ -7,6 +7,9 @@ Three sites: each public address must show its own brand, and a guest must not s
 usage:  python tests/test_page_load.py                 # starts a throwaway server; also checks the 3 site names
         python tests/test_page_load.py --url https://meet.alertnessai.com   # checks one running deployment
 Needs: pip install playwright && python -m playwright install chromium"""
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import _guard  # noqa: E402,F401  (refuses to run against live data)
 import os
 import re
 import socket

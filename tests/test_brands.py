@@ -2,6 +2,9 @@
 """Three public sites (John, 29 Nov 2026): the Host header picks the brand (aai / ab / bh); a guest entry password per
 ROOM brand is checked on the server at join (values from .env only; placeholders here); hosts skip it; only a
 logged-in host may change a room's brand; /api/site never reveals a password."""
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import _guard  # noqa: E402,F401  (refuses to run against live data)
 import asyncio
 import os
 import sys

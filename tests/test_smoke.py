@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
 """Self-contained CI smoke test for Reuniones Bautistas Históricos / Alertness Meetings v2.1."""
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import _guard  # noqa: E402,F401  (refuses to run against live data)
 import asyncio
 import os
 import subprocess

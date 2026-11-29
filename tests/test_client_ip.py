@@ -2,6 +2,9 @@
 """_client_ip must not let a caller choose its own rate-limit bucket.
 Direct (no proxy): forwarding headers are ignored. Behind a declared proxy (MEETINGS_TRUST_PROXY=1, e.g. a Cloudflare
 Tunnel where every request arrives from 127.0.0.1): CF-Connecting-IP wins, else the LAST X-Forwarded-For element."""
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import _guard  # noqa: E402,F401  (refuses to run against live data)
 import os
 import sys
 from pathlib import Path

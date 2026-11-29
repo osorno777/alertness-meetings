@@ -6,6 +6,9 @@ SF3 presenter token rotates when presenter rights end; SF4 uploads: real type by
 SF5 Content-Security-Policy on the page; SF6 no remote mic/camera activation, co-host cannot act on the primary host;
 SF7 slide/audio URLs must name an existing file of this room; BH defaults (iVoox ticked for BH only) + recording notice;
 NIT non-numeric bpm does not kill the socket. Never touches the real .admin_secret (temp dir only)."""
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import _guard  # noqa: E402,F401  (refuses to run against live data)
 import asyncio
 import io
 import os

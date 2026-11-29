@@ -4,6 +4,9 @@ B1 room list hidden from guests; B2 waiting room holds guests with no host onlin
 B4 room cap, per-address socket cap, chat rate limit, 2 MB body cap; S1 whiteboard NaN + waiting-peer drawing;
 S2 passcode brute force; S3 cross-site WebSocket; S4 DM to a departed peer; S5 no caching of /api and /recordings;
 S6 stream URL validation; NIT non-ASCII password -> 401 not 500."""
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import _guard  # noqa: E402,F401  (refuses to run against live data)
 import asyncio
 import os
 import sys
