@@ -1,0 +1,727 @@
+<!doctype html>
+<html lang="es" data-brand="alertness">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>Alertness Meetings</title>
+  <meta name="theme-color" content="#081320" />
+  <link id="manifestLink" rel="manifest" href="/manifest.webmanifest?brand=alertness" />
+  <link id="iconLink" rel="icon" type="image/png" href="/static/icon-alertness-192.png" />
+  <link id="appleIconLink" rel="apple-touch-icon" href="/static/icon-alertness-192.png" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261129c" />
+</head>
+<body>
+  <!-- ==================== WORKPLACE SHELL (HOME / SCHEDULE / RECORDINGS / STREAMING / DOWNLOAD) ==================== -->
+  <div id="homeView" class="workplace">
+    <header class="wp-topbar">
+      <div class="brand-cluster">
+        <div class="brand-crest" id="brandCrest">A</div>
+        <div>
+          <div class="brand-title" id="brandTitle">Alertness Meetings</div>
+          <div class="brand-sub" id="brandSub">HD Video Meetings &amp; Broadcast Studio</div>
+        </div>
+      </div>
+
+      <nav class="wp-nav" aria-label="Navigation">
+        <button class="nav-tab active" data-tab="home" data-i18n="nav_home">Home</button>
+        <button class="nav-tab" data-tab="schedule" data-i18n="nav_schedule">Meetings</button>
+        <button class="nav-tab" data-tab="recordings" data-i18n="nav_recordings">Recordings</button>
+        <button class="nav-tab" data-tab="integrations" data-i18n="nav_integrations">Live &amp; Uploads</button>
+        <button class="nav-tab" data-tab="download" data-i18n="nav_download">Download App</button>
+      </nav>
+
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <button id="btnHostAuth" class="btn btn-ghost btn-xs" type="button" data-i18n="host_login_btn">🔒 Host Login</button>
+        <div class="brand-switch" role="group" aria-label="Brand selector">
+          <button id="btnBrandBH" class="switch-btn" type="button" data-brand-pick="bh">
+            <span class="dot dot-bh"></span><span>Bautistas Históricos</span>
+          </button>
+          <button id="btnBrandAlert" class="switch-btn" type="button" data-brand-pick="alertness">
+            <span class="dot dot-alert"></span><span>Alertness Meetings</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Shared-Link App Download Banner (visible when someone opens a shared ?room=... link or hasn't installed PWA) -->
+    <div id="inviteInstallBar" class="invite-install-bar hidden">
+      <div class="iib-left">
+        <strong id="iibText">You were invited to a meeting — join right here or install the app on your phone or computer.</strong>
+      </div>
+      <div class="iib-actions">
+        <button id="btnInstallPwaBar" class="btn btn-primary btn-xs" type="button" data-i18n="install_app_now">Install App</button>
+        <a id="lnkDlWinBar" class="btn btn-ghost btn-xs" href="/download/windows">Windows</a>
+        <a id="lnkDlMacBar" class="btn btn-ghost btn-xs" href="/download/mac">Mac</a>
+        <button id="btnOpenDlTabBar" class="btn btn-ghost btn-xs" type="button" data-i18n="phone_pc_apps">Phone / PC</button>
+      </div>
+    </div>
+
+    <main class="wp-content">
+      <!-- ==================== TAB 1: HOME (ZOOM WORKPLACE STYLE) ==================== -->
+      <section id="tab-home" class="tab-pane active">
+        <div class="zoom-home-grid">
+          <!-- Left: 4 Zoom Action Tiles + Quick Join / New Meeting Form + Camera/VBG Preview -->
+          <div class="zh-left">
+            <div class="zoom-tiles">
+              <button id="tileNewMeeting" class="ztile ztile-orange" type="button">
+                <div class="ztile-icon">
+                  <svg viewBox="0 0 24 24" fill="currentColor"><path d="M17 10.5V7a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3.5l4 4v-11l-4 4Z"/></svg>
+                </div>
+                <span data-i18n="tile_new">New Meeting</span>
+              </button>
+              <button id="tileJoinMeeting" class="ztile ztile-blue" type="button">
+                <div class="ztile-icon">
+                  <svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2Z"/></svg>
+                </div>
+                <span data-i18n="tile_join">Join</span>
+              </button>
+              <button id="tileSchedule" class="ztile ztile-blue" type="button">
+                <div class="ztile-icon">
+                  <svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 4h-1V2h-2v2H8V2H6v2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2Zm0 16H5V10h14v10Zm0-12H5V6h14v2Z"/></svg>
+                </div>
+                <span data-i18n="tile_schedule">Schedule</span>
+              </button>
+              <button id="tileGoLive" class="ztile ztile-teal" type="button">
+                <div class="ztile-icon">
+                  <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm-4.95-2.95a7 7 0 0 0 0 9.9l1.41-1.41a5 5 0 0 1 0-7.07L7.05 7.05Zm9.9 0-1.41 1.41a5 5 0 0 1 0 7.07l1.41 1.41a7 7 0 0 0 0-9.9ZM4.22 4.22a11 11 0 0 0 0 15.56l1.41-1.41a9 9 0 0 1 0-12.73L4.22 4.22Zm15.56 0-1.41 1.41a9 9 0 0 1 0 12.73l1.41 1.41a11 11 0 0 0 0-15.56Z"/></svg>
+                </div>
+                <span data-i18n="tile_golive">Go Live</span>
+              </button>
+            </div>
+
+            <!-- Entry & Preview Card -->
+            <div class="card prejoin-card">
+              <div class="prejoin-split">
+                <div class="prejoin-cam-col">
+                  <div class="preview-stage">
+                    <video id="previewVideo" autoplay playsinline muted></video>
+                    <div id="previewOff" class="preview-off hidden">
+                      <div class="avatar-circle" id="previewAvatar">JC</div>
+                      <div class="muted" data-i18n="camera_off">Camera Off</div>
+                    </div>
+                    <div class="preview-overlay-controls">
+                      <button id="btnPreMic" class="circle-ctrl active" type="button" title="Mic">🎙️</button>
+                      <button id="btnPreCam" class="circle-ctrl active" type="button" title="Camera">📷</button>
+                      <button id="btnPreVbg" class="circle-ctrl" type="button" title="Background">🖼️</button>
+                    </div>
+                  </div>
+                  <div class="vbg-strip" id="preVbgStrip"></div>
+                  <div class="device-mini-row">
+                    <select id="selPreCam" class="select-sm" title="Camera"></select>
+                    <select id="selPreMic" class="select-sm" title="Microphone"></select>
+                  </div>
+                </div>
+
+                <div class="prejoin-form-col">
+                  <h3 id="preFormHeading" data-i18n="start_or_join">Start or Join a Meeting</h3>
+                  <label class="field">
+                    <span data-i18n="lbl_name">Your Name</span>
+                    <input id="inpName" type="text" maxlength="50" autocomplete="name" />
+                  </label>
+                  <label class="field">
+                    <span data-i18n="lbl_room">Meeting ID / Link (blank = new)</span>
+                    <input id="inpRoomCode" type="text" maxlength="48" placeholder="culto-dominical" />
+                  </label>
+                  <label class="field">
+                    <span data-i18n="lbl_title">Meeting Topic</span>
+                    <input id="inpTitle" type="text" maxlength="80" />
+                  </label>
+                  <label class="field">
+                    <span data-i18n="lbl_passcode">Passcode (optional)</span>
+                    <input id="inpPasscode" type="text" maxlength="32" />
+                  </label>
+                  <div class="admit-mode-box">
+                    <span class="admit-lbl" data-i18n="lbl_admission">Admission Mode:</span>
+                    <div class="seg-toggle">
+                      <button id="btnModeDirect" class="seg-opt active" type="button" data-i18n="admit_direct">Admit Directly</button>
+                      <button id="btnModeWaiting" class="seg-opt" type="button" data-i18n="admit_waiting">Waiting Room</button>
+                    </div>
+                  </div>
+                  <div class="btn-row">
+                    <button id="btnCreateStart" class="btn btn-primary" type="button" data-i18n="btn_start_now">Start Meeting</button>
+                    <button id="btnJoinRoom" class="btn btn-secondary" type="button" data-i18n="btn_join_now">Join</button>
+                  </div>
+                  <div id="lobbyError" class="error-banner hidden"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: Live Clock + Upcoming Fixed/Scheduled Meetings + Active Live Rooms -->
+          <div class="zh-right">
+            <div class="clock-card">
+              <div class="clock-time" id="homeClockTime">12:00</div>
+              <div class="clock-date" id="homeClockDate">Sunday, Nov 29, 2026</div>
+              <div class="clock-lan" id="lanNotice"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h3 data-i18n="upcoming_fixed">Upcoming &amp; Fixed Schedule</h3>
+                <button id="btnQuickNewSched" class="btn btn-ghost btn-xs" type="button" data-i18n="btn_add_sched">+ Schedule</button>
+              </div>
+              <div id="homeScheduleList" class="sched-mini-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h3 data-i18n="active_rooms_now">Active Rooms Right Now</h3>
+                <button id="btnRefreshRooms" class="btn btn-ghost btn-xs" type="button">↻</button>
+              </div>
+              <div id="roomsList" class="rooms-list"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2: SCHEDULE & FIXED RECURRING MEETINGS ==================== -->
+      <section id="tab-schedule" class="tab-pane">
+        <div class="two-col-wide">
+          <div class="card">
+            <h2 data-i18n="sched_form_title">Schedule a Meeting or Fixed Recurring Room</h2>
+            <input type="hidden" id="schId" />
+            <label class="field">
+              <span data-i18n="lbl_title">Meeting Topic</span>
+              <input id="schTitle" type="text" maxlength="80" placeholder="Culto Dominical / Executive Briefing" />
+            </label>
+            <div class="field-2col">
+              <label class="field">
+                <span data-i18n="sch_room_id">Permanent Room Code</span>
+                <input id="schCode" type="text" maxlength="48" placeholder="culto-dominical" />
+              </label>
+              <label class="field">
+                <span data-i18n="lbl_passcode">Passcode (optional)</span>
+                <input id="schPasscode" type="text" maxlength="32" />
+              </label>
+            </div>
+            <div class="field-2col">
+              <label class="field">
+                <span data-i18n="sch_recurrence">Schedule Type</span>
+                <select id="schRecurrence">
+                  <option value="weekly" data-i18n="rec_weekly">Fixed Weekly Schedule</option>
+                  <option value="daily" data-i18n="rec_daily">Every Day</option>
+                  <option value="monthly" data-i18n="rec_monthly">Monthly</option>
+                  <option value="once" data-i18n="rec_once">One-Time Date</option>
+                </select>
+              </label>
+              <label class="field" id="schDateWrap">
+                <span data-i18n="sch_date">Date</span>
+                <input id="schDate" type="date" />
+              </label>
+            </div>
+            <div id="schDaysWrap" class="field">
+              <span data-i18n="sch_days">Days of the Week</span>
+              <div class="day-pills" id="schDayPills">
+                <button type="button" class="day-pill" data-day="0">Sun</button>
+                <button type="button" class="day-pill" data-day="1">Mon</button>
+                <button type="button" class="day-pill" data-day="2">Tue</button>
+                <button type="button" class="day-pill" data-day="3">Wed</button>
+                <button type="button" class="day-pill" data-day="4">Thu</button>
+                <button type="button" class="day-pill" data-day="5">Fri</button>
+                <button type="button" class="day-pill" data-day="6">Sat</button>
+              </div>
+            </div>
+            <div class="field-2col">
+              <label class="field">
+                <span data-i18n="sch_time">Start Time</span>
+                <input id="schTime" type="time" value="11:00" />
+              </label>
+              <label class="field">
+                <span data-i18n="sch_duration">Duration (min)</span>
+                <input id="schDuration" type="number" min="15" max="480" value="60" />
+              </label>
+            </div>
+            <div class="check-group">
+              <label class="check-row"><input id="schWaiting" type="checkbox" /> <span data-i18n="chk_waiting">Use Waiting Room (unchecked = Admit Directly)</span></label>
+              <label class="check-row"><input id="schAutoRec" type="checkbox" /> <span data-i18n="chk_autorec">Auto-record meeting when host starts</span></label>
+            </div>
+            <label class="field">
+              <span data-i18n="sch_notes">Notes / Description</span>
+              <input id="schNotes" type="text" maxlength="300" />
+            </label>
+            <div class="btn-row">
+              <button id="btnSaveSchedule" class="btn btn-primary" type="button" data-i18n="btn_save_sched">Save Schedule</button>
+              <button id="btnResetSchedule" class="btn btn-ghost" type="button" data-i18n="btn_clear">Clear</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2 data-i18n="saved_schedules">Saved &amp; Recurring Schedules</h2>
+            </div>
+            <div id="fullScheduleList" class="sched-full-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3: RECORDINGS & AUTO-UPLOAD (YOUTUBE / FACEBOOK / IVOOX) ==================== -->
+      <section id="tab-recordings" class="tab-pane">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 data-i18n="rec_heading">Meeting Recordings &amp; Automatic Publishing</h2>
+              <p class="muted" data-i18n="rec_sub">Every stopped recording is converted automatically to HD MP4 (YouTube &amp; Facebook) and 192 kbps MP3 (iVoox Podcast).</p>
+            </div>
+            <button id="btnRefreshRecs" class="btn btn-ghost btn-sm" type="button">↻ Refresh</button>
+          </div>
+          <div class="ivoox-banner">
+            <div>
+              <strong data-i18n="ivoox_feed_lbl">Live iVoox Podcast RSS Feed:</strong>
+              <code id="ivooxRssUrl">http://localhost:8765/feed/ivoox.xml</code>
+            </div>
+            <button id="btnCopyIvoox" class="btn btn-secondary btn-xs" type="button" data-i18n="copy_rss">Copy RSS URL</button>
+          </div>
+          <div id="recordingsList" class="recs-list"></div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 4: LIVE STREAMING & UPLOAD INTEGRATIONS ==================== -->
+      <section id="tab-integrations" class="tab-pane">
+        <div class="two-col-wide">
+          <div class="card">
+            <h2>📺 YouTube Live &amp; Auto-Upload</h2>
+            <label class="field">
+              <span>YouTube Live RTMP URL</span>
+              <input id="intYtUrl" type="text" value="rtmp://a.rtmp.youtube.com/live2" />
+            </label>
+            <label class="field">
+              <span>YouTube Live Stream Key <small class="muted" id="intYtKeyStatus"></small></span>
+              <input id="intYtKey" type="password" placeholder="xxxx-xxxx-xxxx-xxxx-xxxx" autocomplete="off" />
+            </label>
+            <label class="field">
+              <span>YouTube OAuth Token Path (for automatic recording uploads)</span>
+              <input id="intYtOauth" type="text" placeholder="./youtube_token.json" />
+            </label>
+            <div class="field-2col">
+              <label class="field">
+                <span>Default Privacy</span>
+                <select id="intYtPrivacy">
+                  <option value="unlisted">Unlisted</option>
+                  <option value="public">Public</option>
+                  <option value="private">Private</option>
+                </select>
+              </label>
+              <label class="check-row" style="align-self:end;padding-bottom:8px;">
+                <input id="intYtAuto" type="checkbox" /> <span>Auto-upload MP4 after recording</span>
+              </label>
+            </div>
+
+            <hr class="sep" />
+            <h2>📘 Facebook Live &amp; Auto-Upload</h2>
+            <label class="field">
+              <span>Facebook Live RTMPS Server</span>
+              <input id="intFbUrl" type="text" value="rtmps://live-api-s.facebook.com:443/rtmp/" />
+            </label>
+            <label class="field">
+              <span>Facebook Live Stream Key <small class="muted" id="intFbKeyStatus"></small></span>
+              <input id="intFbKey" type="password" placeholder="FB-..." autocomplete="off" />
+            </label>
+            <div class="field-2col">
+              <label class="field">
+                <span>Facebook Page ID</span>
+                <input id="intFbPageId" type="text" placeholder="123456789012345" />
+              </label>
+              <label class="field">
+                <span>Facebook Page Token <small class="muted" id="intFbTokStatus"></small></span>
+                <input id="intFbToken" type="password" placeholder="Uses .env FB_ACCESS_TOKEN if blank" autocomplete="off" />
+              </label>
+            </div>
+            <label class="check-row"><input id="intFbAuto" type="checkbox" /> <span>Auto-upload MP4 to Facebook Page after recording</span></label>
+          </div>
+
+          <div class="card">
+            <h2>🎙️ iVoox Automatic Podcast Publishing</h2>
+            <p class="muted" data-i18n="ivoox_help">In iVoox Creator Studio -> Upload Podcast -> "Import via RSS Feed", paste your RSS URL once. Every recording you mark for iVoox converts to 192 kbps MP3 and appears on iVoox automatically.</p>
+            <label class="field">
+              <span>Podcast Title</span>
+              <input id="intIvooxTitle" type="text" />
+            </label>
+            <label class="field">
+              <span>Author / Host</span>
+              <input id="intIvooxAuthor" type="text" />
+            </label>
+            <label class="field">
+              <span>Description</span>
+              <input id="intIvooxDesc" type="text" />
+            </label>
+            <label class="check-row"><input id="intIvooxAuto" type="checkbox" checked /> <span>Automatically publish every new recording MP3 to the iVoox RSS feed</span></label>
+
+            <hr class="sep" />
+            <h2>📡 Custom RTMP (Rumble / Restream / Church Site)</h2>
+            <label class="field">
+              <span>Custom RTMP URL</span>
+              <input id="intCustomUrl" type="text" placeholder="rtmp://..." />
+            </label>
+            <label class="field">
+              <span>Custom RTMP Key</span>
+              <input id="intCustomKey" type="password" autocomplete="off" />
+            </label>
+
+            <div class="btn-row" style="margin-top:16px;">
+              <button id="btnSaveIntegrations" class="btn btn-primary" type="button" data-i18n="btn_save_settings">Save Settings</button>
+              <span id="intSaveMsg" class="save-msg"></span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 5: DOWNLOAD APP (PHONE & COMPUTER) ==================== -->
+      <section id="tab-download" class="tab-pane">
+        <div class="card">
+          <h2 data-i18n="dl_heading">Download Meeting Software — Phone &amp; Computer</h2>
+          <p class="muted" data-i18n="dl_sub">Anyone you send a meeting link to can join instantly in their browser OR install the standalone meeting app on Windows, Mac, Linux, Android, or iPhone/iPad.</p>
+
+          <div class="dl-grid">
+            <div class="dl-card">
+              <div class="dl-icon">📱</div>
+              <h3 data-i18n="dl_phone_title">Android &amp; iPhone / iPad App</h3>
+              <p class="muted" data-i18n="dl_phone_desc">Install directly onto the home screen — full-screen meeting app, no App Store delay.</p>
+              <button id="btnInstallPwaCard" class="btn btn-primary" type="button" data-i18n="install_app_now">Install App Now</button>
+              <div class="ios-note" data-i18n="ios_tip">iPhone / iPad Safari: tap Share (⬆️) → "Add to Home Screen".</div>
+            </div>
+
+            <div class="dl-card">
+              <div class="dl-icon">🪟</div>
+              <h3>Windows PC</h3>
+              <p class="muted" data-i18n="dl_win_desc">Creates a Desktop icon and launches a clean standalone app window (no browser tabs).</p>
+              <a id="lnkDlWin" class="btn btn-primary" href="/download/windows" data-i18n="dl_win_btn">Download for Windows</a>
+            </div>
+
+            <div class="dl-card">
+              <div class="dl-icon">🍎</div>
+              <h3>macOS</h3>
+              <p class="muted" data-i18n="dl_mac_desc">One-click standalone desktop launcher for Mac computers.</p>
+              <a id="lnkDlMac" class="btn btn-primary" href="/download/mac" data-i18n="dl_mac_btn">Download for Mac</a>
+            </div>
+
+            <div class="dl-card">
+              <div class="dl-icon">🐧</div>
+              <h3>Linux</h3>
+              <p class="muted" data-i18n="dl_linux_desc">Desktop launcher shortcut (.desktop) for Ubuntu, Debian, Fedora, and Mint.</p>
+              <a id="lnkDlLinux" class="btn btn-secondary" href="/download/linux" data-i18n="dl_linux_btn">Download for Linux</a>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ==================== WAITING ROOM OVERLAY ==================== -->
+  <div id="waitingView" class="overlay-screen hidden">
+    <div class="card overlay-card">
+      <div class="spinner"></div>
+      <h2 data-i18n="waiting_title">Waiting Room</h2>
+      <p id="waitingMsg" class="muted">Please wait — the host will admit you shortly.</p>
+      <div class="waiting-room-code" id="waitingRoomInfo"></div>
+      <button id="btnCancelWait" class="btn btn-ghost" type="button" data-i18n="btn_leave">Leave</button>
+    </div>
+  </div>
+
+  <!-- ==================== ZOOM-CLASS IN-CALL MEETING ROOM ==================== -->
+  <div id="callView" class="call-shell hidden">
+    <header class="call-topbar">
+      <div class="call-top-left">
+        <div class="brand-crest sm" id="callCrest">A</div>
+        <div class="call-meta">
+          <div class="call-title-row">
+            <span id="callTitle" class="call-title">Meeting</span>
+            <button id="btnCopyTopInvite" class="code-pill" type="button" title="Copy Invite Link"></button>
+            <span id="badgeLocked" class="status-pill warn hidden">🔒 Locked</span>
+            <span id="badgeWaitingOn" class="status-pill info hidden">🛡️ Waiting Room</span>
+            <span id="badgeRec" class="status-pill danger hidden">● REC <span id="recTimer">00:00</span></span>
+            <span id="badgeLive" class="status-pill live hidden">● LIVE <span id="liveTargetsLabel"></span></span>
+          </div>
+          <div class="call-sub-row">
+            <span id="callBrandLabel">Alertness Meetings</span>
+            <span>•</span>
+            <span id="callTimer">00:00</span>
+            <span>•</span>
+            <span id="callMyNameLabel"></span>
+            <button id="btnTopRenameMe" class="link-btn" type="button" data-i18n="rename_me">Rename</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="call-top-right">
+        <div class="view-toggle">
+          <button id="btnViewGallery" class="vt-btn active" type="button" data-i18n="view_gallery">Gallery</button>
+          <button id="btnViewSpeaker" class="vt-btn" type="button" data-i18n="view_speaker">Speaker</button>
+        </div>
+        <button id="btnCallDownloadApp" class="btn btn-ghost btn-xs" type="button" title="Download App">📱 App</button>
+        <button id="btnFullscreen" class="btn btn-ghost btn-xs" type="button" title="Fullscreen">⛶</button>
+      </div>
+    </header>
+
+    <!-- Host Floating Waiting Room Notification Banner -->
+    <div id="waitingBanner" class="waiting-banner hidden">
+      <span id="waitingBannerText"></span>
+      <div class="wb-actions">
+        <button id="btnBannerAdmitAll" class="btn btn-primary btn-xs" type="button" data-i18n="admit_all">Admit All</button>
+        <button id="btnBannerView" class="btn btn-ghost btn-xs" type="button" data-i18n="view_queue">View</button>
+      </div>
+    </div>
+
+    <!-- Main Video Stage + Collapsible Side Drawer -->
+    <div class="call-main">
+      <div id="stageWrap" class="stage-wrap gallery-mode">
+        <div id="spotlightArea" class="spotlight-area hidden"></div>
+        <div id="videoGrid" class="video-grid"></div>
+      </div>
+
+      <aside id="sidePanel" class="side-panel hidden">
+        <div class="panel-tabs">
+          <button id="tabBtnPeople" class="ptab active" type="button">
+            <span data-i18n="panel_people">Participants</span> <span id="tabPeopleCount" class="count-dot">1</span>
+          </button>
+          <button id="tabBtnChat" class="ptab" type="button">
+            <span data-i18n="panel_chat">Chat</span> <span id="tabChatUnread" class="count-dot hidden">0</span>
+          </button>
+          <button id="btnClosePanel" class="icon-close" type="button">✕</button>
+        </div>
+
+        <!-- Participants Panel -->
+        <div id="panePeople" class="panel-body">
+          <div id="waitingQueueSection" class="waiting-section hidden">
+            <div class="ws-head">
+              <strong data-i18n="waiting_queue_title">Waiting Room</strong>
+              <button id="btnAdmitAllPanel" class="btn btn-primary btn-xs" type="button" data-i18n="admit_all">Admit All</button>
+            </div>
+            <div id="waitingQueueList"></div>
+          </div>
+
+          <div id="peopleList" class="people-list"></div>
+
+          <div class="panel-footer-actions">
+            <button id="btnPanelInvite" class="btn btn-secondary btn-sm" type="button" data-i18n="copy_invite">Copy Invite</button>
+            <button id="btnPanelMuteAll" class="btn btn-ghost btn-sm host-only hidden" type="button" data-i18n="mute_all">Mute All</button>
+          </div>
+        </div>
+
+        <!-- Chat Panel (Everyone OR Direct Message) -->
+        <div id="paneChat" class="panel-body hidden">
+          <div id="chatMessages" class="chat-messages"></div>
+          <form id="chatForm" class="chat-form">
+            <div class="chat-to-row">
+              <span data-i18n="chat_to">To:</span>
+              <select id="selChatTarget" class="select-xs"></select>
+            </div>
+            <div class="chat-input-row">
+              <input id="inpChat" type="text" maxlength="1500" autocomplete="off" />
+              <button class="btn btn-primary btn-sm" type="submit" data-i18n="send">Send</button>
+            </div>
+          </form>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Zoom-Style Bottom Control Bar -->
+    <footer class="zoom-bar">
+      <div class="zb-group">
+        <div class="zb-split">
+          <button id="btnMic" class="zbtn" type="button">
+            <span class="zico" id="icoMic">🎙️</span>
+            <span class="zlbl" id="lblMic">Mute</span>
+          </button>
+          <button id="btnMicMenu" class="zcaret" type="button" title="Audio Settings">▴</button>
+        </div>
+
+        <div class="zb-split">
+          <button id="btnCam" class="zbtn" type="button">
+            <span class="zico" id="icoCam">📷</span>
+            <span class="zlbl" id="lblCam">Stop Video</span>
+          </button>
+          <button id="btnCamMenu" class="zcaret" type="button" title="Video & Virtual Background">▴</button>
+        </div>
+      </div>
+
+      <div class="zb-group zb-center">
+        <button id="btnSecurity" class="zbtn host-only hidden" type="button">
+          <span class="zico">🛡️</span>
+          <span class="zlbl" data-i18n="z_security">Security</span>
+        </button>
+
+        <button id="btnPeople" class="zbtn" type="button">
+          <span class="zico">👥</span>
+          <span class="zlbl" data-i18n="z_people">Participants</span>
+          <span id="badgePeople" class="zbadge">1</span>
+        </button>
+
+        <button id="btnChat" class="zbtn" type="button">
+          <span class="zico">💬</span>
+          <span class="zlbl" data-i18n="z_chat">Chat</span>
+          <span id="badgeChat" class="zbadge alert hidden">0</span>
+        </button>
+
+        <button id="btnShare" class="zbtn zbtn-green" type="button">
+          <span class="zico">🖥️</span>
+          <span class="zlbl" id="lblShare" data-i18n="z_share">Share Screen</span>
+        </button>
+
+        <button id="btnRecord" class="zbtn" type="button">
+          <span class="zico" id="icoRec">⏺️</span>
+          <span class="zlbl" id="lblRec" data-i18n="z_record">Record</span>
+        </button>
+
+        <button id="btnPauseRec" class="zbtn hidden" type="button">
+          <span class="zico" id="icoPauseRec">⏸️</span>
+          <span class="zlbl" id="lblPauseRec" data-i18n="z_pause">Pause</span>
+        </button>
+
+        <button id="btnLive" class="zbtn host-only hidden" type="button">
+          <span class="zico">📡</span>
+          <span class="zlbl" id="lblLive" data-i18n="z_live">Go Live</span>
+        </button>
+
+        <button id="btnVbg" class="zbtn" type="button">
+          <span class="zico">🖼️</span>
+          <span class="zlbl" data-i18n="z_vbg">Background</span>
+        </button>
+
+        <button id="btnReact" class="zbtn" type="button">
+          <span class="zico">😊</span>
+          <span class="zlbl" data-i18n="z_react">Reactions</span>
+        </button>
+
+        <button id="btnRenameBar" class="zbtn" type="button">
+          <span class="zico">✏️</span>
+          <span class="zlbl" data-i18n="z_rename">Rename</span>
+        </button>
+      </div>
+
+      <div class="zb-group">
+        <button id="btnLeave" class="zbtn-end" type="button" data-i18n="z_end">End</button>
+      </div>
+    </footer>
+
+    <!-- Floating Popovers inside Call View -->
+    <div id="popAudio" class="popover hidden">
+      <div class="pop-title" data-i18n="select_mic">Select Microphone</div>
+      <div id="popMicList" class="pop-list"></div>
+    </div>
+
+    <div id="popVideo" class="popover hidden">
+      <div class="pop-title" data-i18n="select_cam">Select Camera</div>
+      <div id="popCamList" class="pop-list"></div>
+      <hr class="sep-sm" />
+      <button id="btnPopOpenVbg" class="pop-item" type="button" data-i18n="choose_vbg">Choose Virtual Background…</button>
+    </div>
+
+    <div id="popSecurity" class="popover hidden">
+      <div class="pop-title" data-i18n="z_security">Security &amp; Admission</div>
+      <button id="secToggleWaiting" class="pop-item" type="button"></button>
+      <button id="secToggleLock" class="pop-item" type="button"></button>
+      <button id="secMuteAll" class="pop-item" type="button" data-i18n="mute_all">Mute All Participants</button>
+      <button id="secCopyInvite" class="pop-item" type="button" data-i18n="copy_invite">Copy Full Invitation</button>
+    </div>
+
+    <div id="popReactions" class="popover reactions-pop hidden">
+      <div class="react-row">
+        <button class="react-btn" data-emoji="👍" type="button">👍</button>
+        <button class="react-btn" data-emoji="👏" type="button">👏</button>
+        <button class="react-btn" data-emoji="❤️" type="button">❤️</button>
+        <button class="react-btn" data-emoji="😂" type="button">😂</button>
+        <button class="react-btn" data-emoji="🙏" type="button">🙏</button>
+        <button class="react-btn" data-emoji="🎉" type="button">🎉</button>
+      </div>
+      <button id="btnToggleHand" class="btn btn-secondary btn-sm" style="width:100%;margin-top:8px;" type="button" data-i18n="raise_hand">✋ Raise Hand</button>
+    </div>
+
+    <div id="popLeave" class="popover leave-pop hidden">
+      <button id="btnEndForAll" class="btn btn-danger" style="width:100%;" type="button" data-i18n="end_for_all">End Meeting for All</button>
+      <button id="btnLeaveOnly" class="btn btn-secondary" style="width:100%;margin-top:8px;" type="button" data-i18n="leave_meeting">Leave Meeting</button>
+    </div>
+  </div>
+
+  <!-- ==================== MODALS ==================== -->
+  <!-- Virtual Background Modal -->
+  <div id="modalVbg" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 data-i18n="vbg_title">Virtual Backgrounds</h3>
+        <button class="icon-close" data-close-modal="modalVbg" type="button">✕</button>
+      </div>
+      <div id="vbgGrid" class="vbg-grid"></div>
+      <div class="modal-foot">
+        <label class="btn btn-secondary btn-sm" style="cursor:pointer;">
+          <span data-i18n="vbg_upload">+ Upload Custom Image</span>
+          <input id="inpVbgFile" type="file" accept="image/*" hidden />
+        </label>
+        <button class="btn btn-primary btn-sm" data-close-modal="modalVbg" type="button" data-i18n="done">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Go Live (YouTube Live / Facebook Live / Custom RTMP) Modal -->
+  <div id="modalLive" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 data-i18n="live_modal_title">Go Live — YouTube Live &amp; Facebook Live</h3>
+        <button class="icon-close" data-close-modal="modalLive" type="button">✕</button>
+      </div>
+      <p class="muted" data-i18n="live_modal_sub">Simulcast this meeting live via ffmpeg RTMP/RTMPS to YouTube, Facebook, or any RTMP server simultaneously.</p>
+      <div class="live-check-card">
+        <label class="check-row"><input id="liveChkYt" type="checkbox" checked /> <strong>📺 YouTube Live</strong></label>
+        <input id="liveKeyYt" type="password" placeholder="Optional override stream key (uses saved key if blank)" />
+      </div>
+      <div class="live-check-card">
+        <label class="check-row"><input id="liveChkFb" type="checkbox" /> <strong>📘 Facebook Live</strong></label>
+        <input id="liveKeyFb" type="password" placeholder="Optional override stream key (uses saved key if blank)" />
+      </div>
+      <div class="live-check-card">
+        <label class="check-row"><input id="liveChkCustom" type="checkbox" /> <strong>📡 Custom RTMP</strong></label>
+        <input id="liveUrlCustom" type="text" placeholder="rtmp://... (uses saved if blank)" />
+      </div>
+      <div id="liveModalStatus" class="muted" style="margin-top:8px;"></div>
+      <div class="modal-foot">
+        <button id="btnStopLiveStream" class="btn btn-danger hidden" type="button" data-i18n="stop_live">Stop Live Stream</button>
+        <button id="btnStartLiveStream" class="btn btn-primary" type="button" data-i18n="start_live">Start Live Broadcast</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Rename Participant Modal -->
+  <div id="modalRename" class="modal hidden">
+    <div class="modal-card sm">
+      <div class="modal-head">
+        <h3 data-i18n="rename_title">Rename Participant</h3>
+        <button class="icon-close" data-close-modal="modalRename" type="button">✕</button>
+      </div>
+      <input type="hidden" id="renamePeerId" />
+      <label class="field">
+        <span data-i18n="new_display_name">New display name</span>
+        <input id="inpRename" type="text" maxlength="50" />
+      </label>
+      <div class="modal-foot">
+        <button class="btn btn-ghost btn-sm" data-close-modal="modalRename" type="button" data-i18n="cancel">Cancel</button>
+        <button id="btnConfirmRename" class="btn btn-primary btn-sm" type="button" data-i18n="save">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Host Admin Login Modal -->
+  <div id="modalHostLogin" class="modal hidden">
+    <div class="modal-card sm">
+      <div class="modal-head">
+        <h3 data-i18n="host_login_title">Host Admin Sign-In</h3>
+        <button class="icon-close" data-close-modal="modalHostLogin" type="button">✕</button>
+      </div>
+      <p class="muted" data-i18n="host_login_sub">Enter the Host Admin password (MEETINGS_ADMIN_PASSWORD in .env or .admin_secret) to start meetings, edit schedules, view recordings, or change streaming settings. Guests joining a link do not need to sign in.</p>
+      <label class="field">
+        <span data-i18n="host_login_pw">Host Admin Password</span>
+        <input id="inpHostPassword" type="password" autocomplete="current-password" />
+      </label>
+      <div id="hostLoginErr" class="error-banner hidden"></div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost btn-sm" data-close-modal="modalHostLogin" type="button" data-i18n="cancel">Cancel</button>
+        <button id="btnSubmitHostLogin" class="btn btn-primary btn-sm" type="button" data-i18n="sign_in">Sign In</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/vbg.js?v=20261129c"></script>
+  <script src="/static/app.js?v=20261129c"></script>
+</body>
+</html>

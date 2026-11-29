@@ -1,0 +1,8 @@
+aiohttp>=3.10,<4.0
+cryptography>=43.0
+Pillow>=10.0
+requests>=2.31
+
+# Optional: automatic post-recording YouTube Data API v3 upload
+# google-api-python-client>=2.140
+# google-auth-oauthlib>=1.2

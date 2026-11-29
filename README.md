@@ -1,0 +1,64 @@
+# Reuniones Bautistas Históricos / Alertness Meetings
+
+Self-hosted, dual-brand WebRTC video-conferencing and live broadcast studio built with Python 3.12 (`aiohttp`) and vanilla HTML/CSS/JavaScript.
+
+Two selectable brands in one server:
+1. **`Reuniones Bautistas Históricos` (Spanish):** `http://localhost:8765/?brand=bh` (or `/bh`)
+2. **`Alertness Meetings` (English):** `http://localhost:8765/?brand=alertness` (or `/alertness`)
+
+## Features
+- **Zoom-style Workplace & In-Call UI:** 4-tile home launcher, pre-join camera/mic/background preview, live clock, active rooms, Gallery vs. Speaker/Spotlight view, Push-to-Talk (`Space`), Reactions & Raise Hand, Everyone & Direct-Message Chat, Screen Sharing (with audio), and live **Rename Participant** (self-rename and host-rename).
+- **Host Admission & Security Controls:** Built-in **Host Admin Login** (`MEETINGS_ADMIN_PASSWORD`) protecting room creation, schedules, recordings, and streaming settings; per-meeting **Admit Directly** vs. **Waiting Room** (with Admit / Admit All / Deny), Lock Room, Passcode, Mute / Mute All, Kick, and End for All.
+- **Real-Time Virtual Backgrounds:** None, Soft Blur, Strong Blur, BH Sanctuary, Alertness Study, Deep Navy, and custom image upload applied live to the outgoing WebRTC track (`canvas.captureStream` + `replaceTrack`).
+- **One-Time & Fixed Recurring Scheduler:** Weekly (chosen weekdays), daily, monthly, and one-time schedules persisted in `meetings_db.json` with permanent room codes, copyable ES/EN invites, and `.ics` calendar export.
+- **Recording & Multi-Platform Publishing (`ffmpeg`):**
+  - Start / Pause / Resume / Stop recording → automatic server-side conversion to **HD MP4 (H.264/AAC)** and **192 kbps MP3**.
+  - **Live RTMP/RTMPS Simulcast (`Go Live`):** stream simultaneously to **YouTube Live**, **Facebook Live**, and/or Custom RTMP.
+  - **iVoox Podcast Auto-Feed:** live RSS 2.0 + iTunes XML feed at `/feed/ivoox.xml`.
+  - **YouTube & Facebook Auto-Upload:** post-recording upload workers for Facebook Graph API v21.0 and YouTube Data API v3 (OAuth).
+- **Installable Phone & Desktop App:** Brand-aware PWA (`/manifest.webmanifest` + `/sw.js`) for Android/iOS/Desktop plus downloadable Windows, macOS, and Linux app launchers (`/download/{windows|mac|linux}`).
+
+## Quick Start
+
+```bash
+pip install -r requirements.txt
+cp .env.example .env
+# Edit .env and set MEETINGS_ADMIN_PASSWORD
+python server.py
+```
+
+Open:
+- Spanish (Bautistas Históricos): `http://localhost:8765/?brand=bh`
+- English (Alertness Meetings): `http://localhost:8765/?brand=alertness`
+
+On Windows, you can also double-click `Start_Reuniones_BH.cmd` or `Start_Alertness_Meetings.cmd`. For external HTTPS access during testing (only **after** setting a strong `MEETINGS_ADMIN_PASSWORD` in `.env`), run `Start_Public_Tunnel.cmd` (requires `cloudflared`).
+
+## Docker / VPS Deployment
+
+```bash
+cp .env.example .env
+# Set a strong MEETINGS_ADMIN_PASSWORD in .env
+docker compose up -d --build
+```
+
+Put Caddy, Nginx, or Cloudflare Tunnel in front of port `8765` for HTTPS. For large meetings (more than ~6–8 simultaneous cameras) or strict corporate/mobile NATs, add a TURN relay and offload recordings/MP3s to object storage (such as Cloudflare R2).
+
+## Configuration (Environment Variables)
+See `.env.example` for all supported variables:
+- `MEETINGS_HOST` (default `127.0.0.1`)
+- `MEETINGS_HTTP_PORT` (default `8765`)
+- `MEETINGS_HTTPS_PORT` (default `8766`, started automatically when bound to a non-loopback address or when `MEETINGS_ENABLE_LAN_HTTPS=1`)
+- `MEETINGS_ADMIN_PASSWORD` (required for Host Login; auto-generated into `.admin_secret` if unset)
+- `MEETINGS_SESSION_SECRET` (optional stable cookie signing secret)
+- `FFMPEG_PATH` (optional explicit path to `ffmpeg`)
+- `MEETINGS_PODCAST_EMAIL` (contact email for `/feed/ivoox.xml`)
+- `FB_ACCESS_TOKEN` (optional fallback token for Facebook Page video uploads)
+
+## Tests
+
+```bash
+python tests/test_smoke.py
+```
+
+## License
+MIT License — see `LICENSE` and `THIRD_PARTY_NOTICES.md`.

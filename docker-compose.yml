@@ -1,0 +1,14 @@
+services:
+  meetings:
+    build: .
+    ports:
+      - "8765:8765"
+    env_file:
+      - .env
+    environment:
+      MEETINGS_HOST: "0.0.0.0"
+      MEETINGS_HTTP_PORT: "8765"
+    volumes:
+      - ./recordings:/app/recordings
+      - ./data:/app/data
+    restart: unless-stopped
