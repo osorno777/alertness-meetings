@@ -441,7 +441,9 @@ def room_for_empty_box(brand: str) -> str:
     main = main_room(brand)
     if main in ROOMS and ROOMS[main].peers:
         return main
-    live = [r.code for r in ROOMS.values() if r.brand == brand and r.host_id and r.host_id in r.peers]
+    # only OPEN rooms: no passcode, not locked, guests wait for admission (a private room is never revealed)
+    live = [r.code for r in ROOMS.values() if r.brand == brand and r.host_id and r.host_id in r.peers
+            and not r.passcode and not r.locked and r.waiting_room]
     return live[0] if len(live) == 1 else main
 
 
@@ -642,6 +644,7 @@ class Room:
     presenter_ids: set[str] = field(default_factory=set)
     created_at: float = field(default_factory=time.time)
     empty_since: float = 0.0  # when the room last became empty (media purge ages from here)
+    host_capable: set = field(default_factory=set)  # peers that joined with the host login (eligible to take the seat)
     peers: dict[str, Peer] = field(default_factory=dict)
     waiting: dict[str, Peer] = field(default_factory=dict)
     chat: list[dict[str, Any]] = field(default_factory=list)
@@ -1129,7 +1132,7 @@ async def handle_create_room(request: web.Request) -> web.Response:
     # Empty box = the site's main room, so every host and guest lands in the SAME room (29 Nov test: two hosts got
     # two random rooms and nobody else could find either).
     code = clean_code(str(data.get("code") or "")) or main_room(brand)
-    if code in ROOMS and ROOMS[code].peers:
+    if code in ROOMS and (ROOMS[code].peers or ROOMS[code].waiting):  # never orphan guests sitting in the waiting room
         return web.json_response({"room": ROOMS[code].summary(), "hostToken": ROOMS[code].host_token, "existing": True})
     room = Room(
         code=code,
@@ -1809,7 +1812,9 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     await send_json(ws, {"type": "waiting", "peerId": peer_id, "room": room.summary()})
                     await notify_host_waiting(room)
                 else:
-                    if is_host and room.host_id in room.peers and room.host_id != peer_id:
+                    if ws_host_now():
+                        room.host_capable.add(peer_id)  # logged-in host: may take the seat back if the host leaves
+                    if ws_host_now() and room.host_id in room.peers and room.host_id != peer_id:
                         # A second host (the other pastor) joins the SAME room as co-host; nobody's seat is taken.
                         room.cohost_ids.add(peer_id)
                         await admit_peer_to_room(room, peer, make_host=False)
@@ -2389,9 +2394,18 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
             if had_present:
                 await _rotate_presenter_token(current_room)  # a departed presenter's token stops working
             if removed:
+                current_room.host_capable.discard(peer_id)
                 if current_room.host_id == peer_id:
-                    # Do NOT auto-promote unauthenticated guests to host
+                    # Do NOT auto-promote unauthenticated guests to host; a LOGGED-IN co-host (the other pastor, or the
+                    # same pastor reconnected on a new socket) takes the seat back automatically.
                     current_room.host_id = None
+                    heir = next((pid for pid in current_room.peers if pid in current_room.host_capable), None)
+                    if heir:
+                        current_room.cohost_ids.discard(heir)
+                        current_room.host_id = heir
+                        current_room.host_token = secrets.token_urlsafe(18)
+                        await send_json(current_room.peers[heir].ws, {"type": "role_changed", "isHost": True, "isCoHost": False,
+                                                                     "hostToken": current_room.host_token, "by": ""})
                 if current_room.screen_sharer_id == peer_id:
                     current_room.screen_sharer_id = None
                 if current_room.spotlight_id == peer_id:

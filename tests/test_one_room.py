@@ -118,6 +118,43 @@ async def run() -> None:
                     m = await g2.receive_json()
                     assert m["room"]["code"] == "culto-adoracion", m
             print("[PASS] the one live schedule room (culto-adoracion) is found from an empty box"); n += 1
+
+            # review 5f51527 SF1: a lone PRIVATE room (passcode) is never revealed to an empty-box guest
+            server.ROOMS.clear()
+            r4 = await (await john.post(f"{base}/api/rooms", json={"code": "privada", "passcode": "9876"}, headers=BH)).json()
+            async with john.ws_connect(f"{wsb}/ws", headers=BH) as j3:
+                await j3.send_json({"type": "join", "room": "privada", "name": "Pastor John", "hostToken": r4["hostToken"]})
+                await recv_until(j3, "joined")
+                async with guest.ws_connect(f"{wsb}/ws", headers=BH) as g3:
+                    await g3.send_json({"type": "join", "room": "", "name": "X", "sitePassword": GPW})
+                    assert (await g3.receive_json()).get("code") == "room_not_found"
+                print("[PASS] a lone passcode room is not revealed to an empty-box guest"); n += 1
+
+                # SF2: Iniciar again while guests wait does not replace the room (guests are not orphaned)
+                await j3.send_json({"type": "host_settings", "waitingRoom": True})
+            server.ROOMS.clear()
+            r5 = await (await john.post(f"{base}/api/rooms", json={"title": "Culto"}, headers=BH)).json()
+            async with guest.ws_connect(f"{wsb}/ws", headers=BH) as gw:
+                await gw.send_json({"type": "join", "room": "reunion-bh", "name": "Pamela", "sitePassword": GPW})
+                assert (await gw.receive_json())["type"] == "waiting"
+                r6 = await (await john.post(f"{base}/api/rooms", json={"title": "Culto"}, headers=BH)).json()
+                assert r6["existing"] is True and "Pamela" in [p.name for p in server.ROOMS["reunion-bh"].waiting.values()]
+            print("[PASS] pressing Iniciar again keeps the waiting guests in the same room"); n += 1
+
+            # SF3: the pastor reconnects on a new socket while the old one is still open -> takes the seat back
+            server.ROOMS.clear()
+            r7 = await (await john.post(f"{base}/api/rooms", json={"title": "Culto"}, headers=BH)).json()
+            old = await john.ws_connect(f"{wsb}/ws", headers=BH)
+            await old.send_json({"type": "join", "room": "reunion-bh", "name": "Pastor John"})
+            assert (await recv_until(old, "joined"))["isHost"] is True
+            async with john.ws_connect(f"{wsb}/ws", headers=BH) as new:
+                await new.send_json({"type": "join", "room": "reunion-bh", "name": "Pastor John"})
+                nj = await recv_until(new, "joined")
+                assert nj["isCoHost"] is True
+                await old.close()
+                rc_ = await recv_until(new, "role_changed")
+                assert rc_["isHost"] is True and server.ROOMS["reunion-bh"].host_id == nj["peerId"]
+            print("[PASS] a reconnected pastor takes the host seat back when the old connection drops"); n += 1
         await runner.cleanup()
     print(f"\nALL {n} ONE-ROOM CHECKS PASSED")
 

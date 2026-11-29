@@ -1102,11 +1102,26 @@
   const MAIN_ROOMS = { bh: "reunion-bh", alertness: "reunion-aai", ab: "reunion-ab" };
   let waitRetryTimer = null;
 
+  // Guest waiting for the host: try again every ~8 s (with jitter) for about 30 min, while still in the lobby.
+  function scheduleWaitRetry() {
+    clearTimeout(waitRetryTimer);
+    if (!state.lastJoin || state.hostAuthed || (state.waitTries || 0) >= 225) {
+      if ((state.waitTries || 0) >= 225) $("lobbyError").classList.add("hidden");
+      return;
+    }
+    waitRetryTimer = setTimeout(() => {
+      if ($("homeView").classList.contains("hidden")) return;  // the guest left the lobby (in a call / elsewhere)
+      startNewOrJoin(false, { ...state.lastJoin, _retry: true });
+    }, 7000 + Math.random() * 2000);
+  }
+
   async function startNewOrJoin(isCreate, overrideCfg = null) {
     clearTimeout(waitRetryTimer);
     $("lobbyError").classList.add("hidden");
-    const name = ($("inpName").value || "").trim() || (state.brand === "bh" ? "Anfitrión" : "Host");
+    const name = ($("inpName").value || "").trim()
+      || (state.hostAuthed ? (state.brand === "bh" ? "Anfitrión" : "Host") : (state.brand === "bh" ? "Invitado" : "Guest"));
     saveDisplayName(name);
+    if (!overrideCfg || !overrideCfg._retry) state.waitTries = 0;  // a new attempt starts a fresh retry budget
 
     let code = parseRoomCode(overrideCfg?.code ?? $("inpRoomCode").value);
     const title = (overrideCfg?.title ?? $("inpTitle").value).trim() || BRANDS[state.brand].defaultRoomTitle;
@@ -1173,6 +1188,8 @@
     ws.onclose = () => {
       if (!$("callView").classList.contains("hidden") || !$("waitingView").classList.contains("hidden")) {
         teardownCall(false);
+      } else if (state.waitTries > 0 && !state.hostAuthed) {
+        scheduleWaitRetry();  // still waiting for the host: a dropped socket (429, restart, blip) keeps the retry going
       }
     };
   }
@@ -1188,9 +1205,7 @@
             : "Waiting for the host to open the meeting… (retrying automatically)";
           $("lobbyError").classList.remove("hidden");
           if (state.ws) state.ws.close();
-          if (state.waitTries < 225) {
-            waitRetryTimer = setTimeout(() => startNewOrJoin(false, { ...state.lastJoin }), 8000);
-          }
+          scheduleWaitRetry();
           break;
         }
         if (msg.code === "site_password_required" || msg.code === "bad_site_password" || msg.code === "site_password_wait") {
