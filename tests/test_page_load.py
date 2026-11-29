@@ -64,6 +64,10 @@ def load(b, url: str, want_brand: str | None) -> bool:
         if (!d) return false; d.click(); const on = d.classList.contains('active');
         document.getElementById('btnModeWaiting')?.click(); return on; }""")
     brand = pg.evaluate("() => document.documentElement.dataset.brand")
+    # A-B1552: a guest pressing "Iniciar" must never reach the host login (it joins instead)
+    pg.evaluate("() => document.getElementById('btnCreateStart')?.click()")
+    pg.wait_for_timeout(1500)
+    host_login_shown = pg.evaluate("() => { const m = document.getElementById('modalHostLogin'); return !!m && !m.classList.contains('hidden'); }")
     # Virtual background: the soft confidence mask is hardened (no see-through "ghost"): low -> 0, high -> 255, monotonic
     vb = pg.evaluate("""() => { const E = window.VirtualBgEngine;
         const f = E && E._hardenedMaskForTest; if (!f) return "missing";
@@ -78,9 +82,9 @@ def load(b, url: str, want_brand: str | None) -> bool:
     switch_hidden = pg.evaluate("() => { const s = document.querySelector('.brand-switch'); return !s || s.classList.contains('hidden') || s.offsetParent === null; }")
     title = pg.title()
     brand_ok = want_brand is None or (brand == want_brand and title == TITLES[want_brand])
-    ok = not errs and not missing and toggled and brand_ok and switch_hidden and vb == "ok"
+    ok = not errs and not missing and toggled and brand_ok and switch_hidden and vb == "ok" and not host_login_shown
     print(f"[{'PASS' if ok else 'FAIL'}] {url}: brand={brand} title={title!r}, {len(APP_IDS)} ids, missing={missing[:10]}, "
-          f"errors={len(errs)}, buttons respond={toggled}, guest sees brand switch={not switch_hidden}, vbg mask={vb}")
+          f"errors={len(errs)}, buttons respond={toggled}, guest sees brand switch={not switch_hidden}, vbg mask={vb}, guest got host login={host_login_shown}")
     for e in errs[:10]:
         print("      ", e)
     ctx.close()

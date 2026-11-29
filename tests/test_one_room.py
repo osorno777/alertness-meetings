@@ -84,6 +84,27 @@ async def run() -> None:
                         m = await g.receive_json()
                         assert m["type"] in ("waiting", "joined") and m["room"]["code"] == "reunion-bh", m
                     print("[PASS] guest with an empty box + entry password reaches 'reunion-bh'"); n += 1
+
+                    # A-B1552 (3): the ENTRY password never makes anyone host or co-host, by any route
+                    room = server.ROOMS["reunion-bh"]
+                    async with guest.ws_connect(f"{wsb}/ws", headers=BH) as x:
+                        await x.send_json({"type": "join", "room": "", "name": "Intruso", "sitePassword": GPW, "hostToken": GPW})
+                        xw = await x.receive_json()
+                        assert xw["type"] == "waiting", xw  # not admitted as host: waits like any guest
+                        xid = xw["peerId"]
+                        await j.send_json({"type": "admit", "peerId": xid})
+                        xj = await recv_until(x, "joined")
+                        assert xj["isHost"] is False and xj["isCoHost"] is False and xj.get("hostToken") is None, xj
+                        for msg in ({"type": "make_cohost", "peerId": xid}, {"type": "make_host", "peerId": xid},
+                                    {"type": "reclaim_host"}, {"type": "host_settings", "brand": "ab", "locked": True},
+                                    {"type": "admit_all"}, {"type": "host_end"}):
+                            await x.send_json(msg)
+                        await asyncio.sleep(0.5)
+                        assert xid not in room.cohost_ids and room.host_id == jj["peerId"] and not room.locked and room.brand == "bh"
+                    for pw in (GPW,):
+                        assert (await guest.post(f"{base}/api/auth/login", json={"password": pw})).status == 401
+                        assert (await guest.post(f"{base}/api/rooms", json={"title": "x"}, headers={**BH, "Authorization": f"Bearer {pw}"})).status == 401
+                    print("[PASS] entry password: no host/co-host by join token, WS message, login or Bearer"); n += 1
             await asyncio.sleep(0.3)
 
             # a meeting started from the schedule ('culto-adoracion'): a guest with an empty box finds it
