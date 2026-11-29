@@ -1751,7 +1751,10 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     )
                     ROOMS[code] = room
 
-                is_host = ws_host_now() or (bool(host_token) and secrets.compare_digest(_b(host_token), _b(room.host_token)))
+                token_ok = bool(host_token) and secrets.compare_digest(_b(host_token), _b(room.host_token))
+                # A host TOKEN alone (no host login) only works while the room has no online host; with a host present
+                # its holder goes through the entry password, passcode and waiting room like any guest.
+                is_host = ws_host_now() or (token_ok and room.host_id not in room.peers)
                 if not is_host:
                     if room.locked:
                         await send_json(ws, {"type": "error", "code": "room_locked"})
@@ -2087,6 +2090,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     await broadcast(current_room, {"type": "stage_audio", "audio": current_room.audio_state})
 
             elif mtype == "remove_cohost" and peer_id == current_room.host_id:
+                current_room.host_capable.discard(str(data.get("peerId") or ""))  # a removed co-host never inherits
                 tid = str(data.get("peerId") or "")
                 target = current_room.peers.get(tid)
                 if target and tid in current_room.cohost_ids:

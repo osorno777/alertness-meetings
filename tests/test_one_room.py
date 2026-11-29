@@ -154,7 +154,20 @@ async def run() -> None:
                 await old.close()
                 rc_ = await recv_until(new, "role_changed")
                 assert rc_["isHost"] is True and server.ROOMS["reunion-bh"].host_id == nj["peerId"]
+                # HIGH 1 (b9de3d9 review): a valid host TOKEN without the host login, while a host is online, is a guest
+                tok = server.ROOMS["reunion-bh"].host_token
+                async with guest.ws_connect(f"{wsb}/ws", headers=BH) as t:
+                    await t.send_json({"type": "join", "room": "reunion-bh", "name": "Token", "hostToken": tok})
+                    m = await t.receive_json()
+                    assert m.get("code") == "site_password_required", m  # treated as a guest: entry password first
+                    await t.send_json({"type": "join", "room": "reunion-bh", "name": "Token", "hostToken": tok, "sitePassword": GPW})
+                    m = await t.receive_json()
+                    assert m["type"] == "waiting", m
+                assert server.ROOMS["reunion-bh"].host_id == nj["peerId"], "token holder must not take the seat"
+                print("[PASS] a host token without the login cannot take the seat while a host is online (guest path)"); n += 1
             print("[PASS] a reconnected pastor takes the host seat back when the old connection drops"); n += 1
+
+
         await runner.cleanup()
     print(f"\nALL {n} ONE-ROOM CHECKS PASSED")
 

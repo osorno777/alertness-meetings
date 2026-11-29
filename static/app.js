@@ -1105,7 +1105,7 @@
   // Guest waiting for the host: try again every ~8 s (with jitter) for about 30 min, while still in the lobby.
   function scheduleWaitRetry() {
     clearTimeout(waitRetryTimer);
-    if (!state.lastJoin || state.hostAuthed || (state.waitTries || 0) >= 225) {
+    if (!state.waitingForHost || !state.lastJoin || state.hostAuthed || (state.waitTries || 0) >= 225) {
       if ((state.waitTries || 0) >= 225) $("lobbyError").classList.add("hidden");
       return;
     }
@@ -1188,16 +1188,20 @@
     ws.onclose = () => {
       if (!$("callView").classList.contains("hidden") || !$("waitingView").classList.contains("hidden")) {
         teardownCall(false);
-      } else if (state.waitTries > 0 && !state.hostAuthed) {
+      } else if (state.waitingForHost && !state.hostAuthed) {
         scheduleWaitRetry();  // still waiting for the host: a dropped socket (429, restart, blip) keeps the retry going
       }
     };
   }
 
   async function handleWsMessage(msg) {
+    // any answer other than "room not found" (waiting, denied, wrong password, locked...) ends waiting-for-host
+    if (msg.type !== "error" || msg.code !== "room_not_found") state.waitingForHost = false;
     switch (msg.type) {
       case "error":
+        if (msg.code !== "room_not_found") state.waitingForHost = false;
         if (msg.code === "room_not_found" && !state.hostAuthed && state.lastJoin) {
+          state.waitingForHost = true;
           // The host has not opened the room yet: keep the guest here and try again every 8 s (up to ~30 min).
           state.waitTries = (state.waitTries || 0) + 1;
           $("lobbyError").textContent = state.brand === "bh"
@@ -1245,6 +1249,7 @@
 
       case "joined":
         state.waitTries = 0;
+        state.waitingForHost = false;
         state.myPeerId = msg.peerId;
         state.room = msg.room;
         state.isHost = Boolean(msg.isHost);
@@ -2712,6 +2717,8 @@
   // ==================== TEARDOWN, MODALS & POPOVERS ====================
 
   function teardownCall(sendLeave = true) {
+    state.waitingForHost = false;
+    clearTimeout(waitRetryTimer);
     if (state.recActive) stopRecording();
     if (state.liveActive) stopLiveBroadcast();
     if (state.sharing && state.screenStream) {
