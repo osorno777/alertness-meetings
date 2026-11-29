@@ -175,6 +175,8 @@ WS_RATE_PER_SEC = 60.0         # signalling/whiteboard messages per peer (ICE bu
 WS_RATE_BURST = 600.0
 CHAT_RATE_PER_SEC = 2.0        # chat + reactions per peer
 CHAT_RATE_BURST = 10.0
+MEDIA_NOTE_PER_SEC = 1.0 / 20.0  # one voice/video note per 20 s per person ...
+MEDIA_NOTE_BURST = 2.0           # ... with a burst of 2
 _WS_OPEN: dict[str, int] = defaultdict(int)
 
 
@@ -217,6 +219,11 @@ def _finite01(v: Any, lo: float = -1.0, hi: float = 2.0) -> float:
     if not math.isfinite(f):
         raise ValueError("non-finite")
     return round(max(lo, min(hi, f)), 4)
+
+
+def _may_moderate(room: "Room", actor: str, target: str) -> bool:
+    """Host controls on another person: never on oneself, and a co-host never on the primary host."""
+    return bool(target) and target != actor and (target != room.host_id or actor == room.host_id)
 
 
 def require_host(request: web.Request) -> None:
@@ -269,13 +276,18 @@ async def handle_auth_logout(request: web.Request) -> web.Response:
 
 
 async def handle_auth_change_password(request: web.Request) -> web.Response:
-    """Allow an authenticated Host (or admin console with Bearer token) to rotate the Host Admin password live."""
-    global ADMIN_PASSWORD, ADMIN_PASSWORD_SOURCE
+    """Rotate the Host password live. Requires a host session AND the current password (a stolen session alone
+    cannot take the account over); every existing session is signed out by rotating the session key."""
+    global ADMIN_PASSWORD, ADMIN_PASSWORD_SOURCE, SESSION_SECRET
     require_host(request)
+    if ADMIN_PASSWORD_SOURCE == "env":
+        # A password set in .env wins at every start; a live change would silently revert. Change it in .env.
+        return web.json_response({"error": "password_set_in_env", "message": "Change MEETINGS_ADMIN_PASSWORD in .env."}, status=409)
     ip = _client_ip(request)
+    key = f"chgpw:{ip}"
     now = time.time()
-    _LOGIN_FAILS[ip] = [t for t in _LOGIN_FAILS[ip] if now - t < 60.0]
-    if len(_LOGIN_FAILS[ip]) >= 10:
+    _LOGIN_FAILS[key] = [t for t in _LOGIN_FAILS[key] if now - t < 600.0]
+    if len(_LOGIN_FAILS[key]) >= 5:  # stricter than login: 5 wrong current passwords per 10 minutes
         return web.json_response({"error": "too_many_attempts"}, status=429)
     try:
         data = await request.json()
@@ -283,8 +295,8 @@ async def handle_auth_change_password(request: web.Request) -> web.Response:
         data = {}
     cur_pw = str(data.get("currentPassword") or "")
     new_pw = str(data.get("newPassword") or "").strip()
-    if cur_pw and not secrets.compare_digest(_b(cur_pw), _b(ADMIN_PASSWORD)):
-        _LOGIN_FAILS[ip].append(now)
+    if not cur_pw or not secrets.compare_digest(_b(cur_pw), _b(ADMIN_PASSWORD)):
+        _LOGIN_FAILS[key].append(now)
         return web.json_response({"error": "invalid_current_password"}, status=401)
     if len(new_pw) < 8 or len(new_pw) > 128 or new_pw.lower().startswith("change-me"):
         return web.json_response({"error": "weak_password", "message": "Password must be 8-128 chars and not a placeholder."}, status=400)
@@ -297,6 +309,8 @@ async def handle_auth_change_password(request: web.Request) -> web.Response:
     tmp.replace(ADMIN_SECRET_FILE)
     ADMIN_PASSWORD = new_pw
     ADMIN_PASSWORD_SOURCE = ".admin_secret (updated)"
+    SESSION_SECRET = secrets.token_bytes(32)  # every old session cookie stops working; the caller gets a new one below
+    _LOGIN_FAILS.pop(key, None)
     exp = int(now) + SESSION_TTL_SEC
     resp = web.json_response({"ok": True, "persistedTo": ".admin_secret", "expiresAt": exp * 1000})
     is_https = TRUST_PROXY or (request.headers.get("X-Forwarded-Proto") or request.scheme) == "https"
@@ -596,10 +610,16 @@ ROOMS: dict[str, Room] = {}
 LAN_IP = detect_lan_ip()
 
 
+SEND_TIMEOUT_SEC = 5.0  # a peer that stops reading must not stall the room
+
+
 async def send_json(ws: web.WebSocketResponse, payload: dict[str, Any]) -> None:
     if not ws.closed:
         try:
-            await ws.send_json(payload)
+            await asyncio.wait_for(ws.send_json(payload), timeout=SEND_TIMEOUT_SEC)
+        except asyncio.TimeoutError:
+            # Drop the stuck connection in the background; everyone else keeps receiving.
+            asyncio.get_running_loop().create_task(ws.close(code=1011, message=b"send timeout"))
         except Exception:
             pass
 
@@ -663,6 +683,11 @@ def cleanup_empty_rooms() -> None:
     now = time.time()
     for code in [c for c, r in ROOMS.items() if not r.peers and not r.waiting and (now - r.created_at) > 3600]:
         ROOMS.pop(code, None)
+        _cleanup_room_media(code)
+    if ROOM_MEDIA_DIR.exists():  # folders of rooms that no longer exist (e.g. after a restart)
+        for d in ROOM_MEDIA_DIR.iterdir():
+            if d.is_dir() and d.name not in ROOMS:
+                shutil.rmtree(d, ignore_errors=True)
 
 
 def request_origin(request: web.Request) -> str:
@@ -791,6 +816,15 @@ def _cleanup_room_media(code: str) -> None:
         shutil.rmtree(d, ignore_errors=True)
 
 
+async def _rotate_presenter_token(room: Room) -> None:
+    """New upload token whenever someone loses presenter rights (revoke, co-host removal, leaving); only the people
+    who still may present receive it, quietly."""
+    room.presenter_token = secrets.token_urlsafe(18)
+    for pid, p in list(room.peers.items()):
+        if room.can_present(pid):
+            await send_json(p.ws, {"type": "presenter_token", "presenterToken": room.presenter_token})
+
+
 def _presenter_authorized(request: web.Request, room: Room) -> bool:
     if is_host_authenticated(request):
         return True
@@ -798,15 +832,65 @@ def _presenter_authorized(request: web.Request, room: Room) -> bool:
     return bool(tok) and secrets.compare_digest(_b(tok), _b(room.presenter_token))
 
 
+MEDIA_MAX_PARTS = 10                    # files per upload request
+MEDIA_MAX_ROOM_BYTES = 200 * 1024 * 1024  # all uploads of one room together
+PDF_MAX_PIXELS = 2000                    # longest side of a rendered PDF page
+
+
+def _magic_ok(ext: str, head: bytes) -> bool:
+    """The file must BE what its name says (an SVG or HTML renamed .pdf/.png is refused)."""
+    if ext == ".png":
+        return head.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext in (".jpg", ".jpeg"):
+        return head.startswith(b"\xff\xd8\xff")
+    if ext == ".webp":
+        return head[:4] == b"RIFF" and head[8:12] == b"WEBP"
+    if ext == ".pdf":
+        return head.lstrip(b"\x00\t\r\n \xef\xbb\xbf").startswith(b"%PDF-")
+    if ext == ".mp3":
+        return head.startswith(b"ID3") or (len(head) > 1 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0)
+    if ext == ".wav":
+        return head[:4] == b"RIFF" and head[8:12] == b"WAVE"
+    if ext == ".ogg":
+        return head.startswith(b"OggS")
+    if ext in (".xml", ".musicxml"):
+        return head.lstrip(b"\xef\xbb\xbf\t\r\n ").startswith(b"<")
+    return False
+
+
+def _room_media_url_ok(room: "Room", url: str) -> bool:
+    """Only a file that exists in THIS room's media folder: /api/rooms/<code>/media/<safe-name> (no ../ tricks)."""
+    prefix = f"/api/rooms/{room.code}/media/"
+    if not url.startswith(prefix):
+        return False
+    name = url[len(prefix):]
+    if not re.fullmatch(r"[A-Za-z0-9._\-]{1,96}", name) or ".." in name:
+        return False
+    base = (ROOM_MEDIA_DIR / room.code).resolve()
+    target = (base / name).resolve()
+    return target.parent == base and target.is_file()
+
+
+def _room_media_bytes(code: str) -> int:
+    d = ROOM_MEDIA_DIR / code
+    return sum(f.stat().st_size for f in d.glob("*") if f.is_file()) if d.exists() else 0
+
+
 def _render_pdf_slides_sync(pdf_path: Path, out_dir: Path, stem: str, room_code: str, max_pages: int = 40) -> list[dict[str, Any]]:
     import pymupdf
     slides: list[dict[str, Any]] = []
-    doc = pymupdf.open(pdf_path)
+    doc = pymupdf.open(pdf_path, filetype="pdf")
     try:
+        if not doc.is_pdf:
+            raise ValueError("not a PDF")
         for i in range(min(doc.page_count, max_pages)):
             fname = f"{stem}_p{i + 1:02d}.png"
             out_file = out_dir / fname
-            pix = doc[i].get_pixmap(dpi=150)
+            # 150 dpi, but never more than PDF_MAX_PIXELS on the longest side (a huge page cannot eat gigabytes)
+            r = doc[i].rect
+            longest_pt = max(r.width, r.height, 1.0)
+            zoom = min(150 / 72, PDF_MAX_PIXELS / longest_pt)
+            pix = doc[i].get_pixmap(matrix=pymupdf.Matrix(zoom, zoom))
             pix.save(str(out_file))
             slides.append({
                 "id": secrets.token_hex(4),
@@ -835,6 +919,8 @@ async def handle_upload_room_slide(request: web.Request) -> web.Response:
     added: list[dict[str, Any]] = []
     extracted_notes = ""
     MAX_FILE = 15 * 1024 * 1024
+    parts_seen = 0
+    room_bytes = _room_media_bytes(code)
 
     while True:
         part = await reader.next()
@@ -842,6 +928,9 @@ async def handle_upload_room_slide(request: web.Request) -> web.Response:
             break
         if part.name != "file":
             continue
+        parts_seen += 1
+        if parts_seen > MEDIA_MAX_PARTS:
+            return web.json_response({"error": "too_many_files", "max": MEDIA_MAX_PARTS, "added": added}, status=400)
         raw_name = Path(part.filename or "slide").name
         ext = Path(raw_name).suffix.lower()
         if ext not in (".png", ".jpg", ".jpeg", ".webp", ".pdf", ".mp3", ".wav", ".ogg", ".xml", ".musicxml"):
@@ -849,20 +938,27 @@ async def handle_upload_room_slide(request: web.Request) -> web.Response:
         stem = "sl_" + secrets.token_hex(5)
         tmp_path = room_dir / f"{stem}{ext}"
         total = 0
+        head = b""
         with tmp_path.open("wb") as fh:
             while True:
                 chunk = await part.read_chunk(1024 * 128)
                 if not chunk:
                     break
+                if len(head) < 16:
+                    head = (head + chunk)[:16]
                 total += len(chunk)
-                if total > MAX_FILE:
+                if total > MAX_FILE or room_bytes + total > MEDIA_MAX_ROOM_BYTES:
                     fh.close()
                     tmp_path.unlink(missing_ok=True)
-                    return web.json_response({"error": "file_too_large"}, status=413)
+                    return web.json_response({"error": "file_too_large" if total > MAX_FILE else "room_media_full"}, status=413)
                 fh.write(chunk)
         if total == 0:
             tmp_path.unlink(missing_ok=True)
             continue
+        if not _magic_ok(ext, head):
+            tmp_path.unlink(missing_ok=True)
+            return web.json_response({"error": "file_content_does_not_match_type", "file": raw_name[:80]}, status=400)
+        room_bytes += total
         if ext in (".png", ".jpg", ".jpeg", ".webp"):
             added.append({
                 "id": secrets.token_hex(4),
@@ -881,8 +977,8 @@ async def handle_upload_room_slide(request: web.Request) -> web.Response:
             try:
                 pdf_slides = await asyncio.to_thread(_render_pdf_slides_sync, tmp_path, room_dir, stem, code, max(1, 60 - len(room.slides)))
                 added.extend(pdf_slides)
-            except Exception as exc:
-                return web.json_response({"error": "pdf_render_failed", "message": str(exc)[:180]}, status=400)
+            except Exception:
+                return web.json_response({"error": "pdf_render_failed"}, status=400)
             finally:
                 tmp_path.unlink(missing_ok=True)
         elif ext in (".xml", ".musicxml"):
@@ -1471,6 +1567,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
     current_room: Room | None = None
     bucket = _Bucket(WS_RATE_PER_SEC, WS_RATE_BURST)
     chat_bucket = _Bucket(CHAT_RATE_PER_SEC, CHAT_RATE_BURST)
+    media_bucket = _Bucket(MEDIA_NOTE_PER_SEC, MEDIA_NOTE_BURST)  # voice/video notes: about 150x a text line
     dropped = 0
 
     try:
@@ -1674,7 +1771,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 new_name = str(data.get("name") or "").strip()[:50]
                 if not new_name:
                     continue
-                if target_id == peer_id or current_room.is_moderator(peer_id):
+                if target_id == peer_id or (current_room.is_moderator(peer_id) and _may_moderate(current_room, peer_id, target_id)):
                     target = current_room.peers.get(target_id)
                     if target:
                         target.name = new_name
@@ -1697,11 +1794,14 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     kind = str(media_in.get("kind") or "")
                     durl = str(media_in.get("dataUrl") or "")
                     # Strict data-URL allowlist & size cap (fits well inside 256 KB WS frame limit)
-                    if kind in ("audio", "video") and len(durl) <= 220_000 and re.match(
-                        r"^data:(?:audio|video)/(?:webm|ogg|mp4)(?:;[A-Za-z0-9.=,\-\s]+)?;base64,[A-Za-z0-9+/=]+$",
+                    if kind in ("audio", "video") and len(durl) <= 220_000 and re.fullmatch(
+                        r"data:(?:audio|video)/(?:webm|ogg|mp4)(?:;[A-Za-z0-9.=,\-\s]+)?;base64,[A-Za-z0-9+/=]+",
                         durl,
                     ):
                         media_clean = {"kind": kind, "dataUrl": durl}
+                if media_clean and not media_bucket.take():
+                    await send_json(ws, {"type": "chat_blocked", "reason": "media_rate_limited"})
+                    continue
                 if not text and not media_clean:
                     continue
                 to_id = str(data.get("to") or "").strip()
@@ -1738,15 +1838,12 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     if target.peer_id != peer.peer_id:
                         await send_json(target.ws, {"type": "chat", "message": entry})
                 else:
-                    # Keep media-bearing history bounded (max 30 media clips in RAM) to avoid memory growth
+                    # History (replayed to every joiner) keeps text only: a note is delivered live, not stored,
+                    # so a join never replays megabytes of clips.
+                    hist = {k: v for k, v in entry.items() if k != "media"}
                     if media_clean:
-                        media_count = sum(1 for m in current_room.chat if "media" in m)
-                        if media_count >= 30:
-                            for old_m in current_room.chat:
-                                if "media" in old_m:
-                                    old_m.pop("media", None)
-                                    break
-                    current_room.chat.append(entry)
+                        hist["mediaKind"] = media_clean["kind"]
+                    current_room.chat.append(hist)
                     if len(current_room.chat) > 200:
                         current_room.chat = current_room.chat[-200:]
                     await broadcast(current_room, {"type": "chat", "message": entry})
@@ -1784,6 +1881,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 if target and not current_room.is_moderator(tid):
                     current_room.presenter_ids.discard(tid)
                     await send_json(target.ws, {"type": "presenter_role", "canPresent": False, "by": current_room.peers[peer_id].name})
+                    await _rotate_presenter_token(current_room)
                     await broadcast(current_room, {"type": "peer_state", "peer": target.public_info(current_room)})
 
             elif mtype == "present_slide" and current_room.can_present(peer_id):
@@ -1793,11 +1891,11 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 elif isinstance(slide, dict):
                     kind = str(slide.get("kind") or "image")
                     url = str(slide.get("url") or "")[:240]
-                    if kind == "image" and url.startswith(f"/api/rooms/{current_room.code}/media/"):
-                        current_room.active_slide = {"id": str(slide.get("id") or ""), "kind": "image", "title": str(slide.get("title") or "")[:100], "url": url}
+                    if kind == "image" and _room_media_url_ok(current_room, url):
+                        current_room.active_slide = {"id": str(slide.get("id") or "")[:24], "kind": "image", "title": str(slide.get("title") or "")[:100], "url": url}
                     elif kind == "text":
                         current_room.active_slide = {
-                            "id": str(slide.get("id") or secrets.token_hex(4)),
+                            "id": str(slide.get("id") or secrets.token_hex(4))[:24],
                             "kind": "text",
                             "title": str(slide.get("title") or "")[:140],
                             "body": str(slide.get("body") or "")[:3000],
@@ -1829,7 +1927,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     mode = str(data.get("mode") or "synth")
                     if mode == "file":
                         url = str(data.get("url") or "")[:240]
-                        if not url.startswith(f"/api/rooms/{current_room.code}/media/"):
+                        if not _room_media_url_ok(current_room, url):
                             continue
                         current_room.audio_state = {"action": "play", "mode": "file", "url": url, "title": str(data.get("title") or "")[:120], "ts": int(time.time() * 1000)}
                     else:
@@ -1838,7 +1936,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                             "action": "play", "mode": "synth", "instrument": inst,
                             "tuneId": str(data.get("tuneId") or "")[:40],
                             "notes": str(data.get("notes") or "")[:2500],
-                            "bpm": max(40, min(180, int(data.get("bpm") or 92))),
+                            "bpm": max(40, min(180, int(data.get("bpm")) if str(data.get("bpm") or "").isdigit() else 92)),
                             "title": str(data.get("title") or "")[:120],
                             "ts": int(time.time() * 1000),
                         }
@@ -1849,7 +1947,9 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 target = current_room.peers.get(tid)
                 if target and tid in current_room.cohost_ids:
                     current_room.cohost_ids.discard(tid)
+                    current_room.presenter_ids.discard(tid)
                     await send_json(target.ws, {"type": "role_changed", "isHost": False, "isCoHost": False, "by": current_room.peers[peer_id].name})
+                    await _rotate_presenter_token(current_room)
                     await send_json(target.ws, {"type": "waiting_queue", "queue": []})
                     await broadcast(current_room, {"type": "peer_state", "peer": target.public_info(current_room)})
                     await broadcast(current_room, {"type": "room_updated", "room": current_room.summary()})
@@ -1918,28 +2018,30 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
 
             elif mtype == "host_mute" and current_room.is_moderator(peer_id):
                 target = current_room.peers.get(str(data.get("peerId") or ""))
-                if target and target.peer_id != peer_id:
+                if target and _may_moderate(current_room, peer_id, target.peer_id):
                     await send_json(target.ws, {"type": "force_mute", "by": current_room.peers[peer_id].name})
 
             elif mtype == "host_unmute" and current_room.is_moderator(peer_id):
                 target = current_room.peers.get(str(data.get("peerId") or ""))
-                if target and target.peer_id != peer_id:
-                    await send_json(target.ws, {"type": "force_unmute", "by": current_room.peers[peer_id].name})
+                if target and _may_moderate(current_room, peer_id, target.peer_id):
+                    # Never switch someone's microphone ON remotely: ask, and they accept or not (each time).
+                    await send_json(target.ws, {"type": "ask_unmute", "by": current_room.peers[peer_id].name})
 
             elif mtype == "host_ask_unmute" and current_room.is_moderator(peer_id):
                 target = current_room.peers.get(str(data.get("peerId") or ""))
-                if target and target.peer_id != peer_id:
+                if target and _may_moderate(current_room, peer_id, target.peer_id):
                     await send_json(target.ws, {"type": "ask_unmute", "by": current_room.peers[peer_id].name})
 
             elif mtype == "host_stop_video" and current_room.is_moderator(peer_id):
                 target = current_room.peers.get(str(data.get("peerId") or ""))
-                if target and target.peer_id != peer_id:
+                if target and _may_moderate(current_room, peer_id, target.peer_id):
                     await send_json(target.ws, {"type": "force_stop_video", "by": current_room.peers[peer_id].name})
 
             elif mtype == "host_start_video" and current_room.is_moderator(peer_id):
                 target = current_room.peers.get(str(data.get("peerId") or ""))
-                if target and target.peer_id != peer_id:
-                    await send_json(target.ws, {"type": "force_start_video", "by": current_room.peers[peer_id].name})
+                if target and _may_moderate(current_room, peer_id, target.peer_id):
+                    # Never switch someone's camera ON remotely: ask, and they accept or not (each time).
+                    await send_json(target.ws, {"type": "ask_start_video", "by": current_room.peers[peer_id].name})
 
             elif mtype == "rec_status" and current_room.is_moderator(peer_id):
                 active = bool(data.get("active"))
@@ -1970,7 +2072,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
             elif mtype == "host_stop_share" and current_room.is_moderator(peer_id):
                 sid = str(data.get("peerId") or current_room.screen_sharer_id or "")
                 target = current_room.peers.get(sid)
-                if target and target.sharing:
+                if target and target.sharing and (target.peer_id != current_room.host_id or peer_id == current_room.host_id):
                     target.sharing = False
                     target.screen_stream_id = ""
                     if current_room.screen_sharer_id == sid:
@@ -2134,8 +2236,12 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
             _WS_OPEN.pop(ip, None)
         if current_room is not None:
             current_room.waiting.pop(peer_id, None)
+            had_present = current_room.can_present(peer_id) and peer_id in current_room.peers
             current_room.cohost_ids.discard(peer_id)
+            current_room.presenter_ids.discard(peer_id)
             removed = current_room.peers.pop(peer_id, None)
+            if had_present and current_room.peers:
+                await _rotate_presenter_token(current_room)  # a departed presenter's token stops working
             if removed:
                 if current_room.host_id == peer_id:
                     # Do NOT auto-promote unauthenticated guests to host
@@ -2189,7 +2295,32 @@ async def security_and_cache_middleware(request: web.Request, handler):
     if p.startswith(("/api/", "/recordings/")):
         # Cloudflare caches .mp4/.mp3 by extension even with a cookie: host-only files must never become a public HIT.
         resp.headers["Cache-Control"] = "private, no-store, max-age=0"
+    # FileResponse sets its content type only when sent, so decide by path as well as by type.
+    if p == "/" or p.endswith(".html") or (resp.content_type or "").startswith("text/html"):
+        resp.headers.setdefault("Content-Security-Policy", _csp(request))
     return resp
+
+
+def _csp(request: web.Request) -> str:
+    """No inline or injected scripts (the page has none); MediaPipe for virtual backgrounds comes from jsDelivr and
+    needs WebAssembly; media and images may be data:/blob: (voice notes, recordings, canvas)."""
+    host = (request.host or "").strip()
+    ws_src = f" wss://{host} ws://{host}" if re.fullmatch(r"[A-Za-z0-9.\-]+(:\d{1,5})?", host) else ""
+    return "; ".join([
+        "default-src 'self'",
+        "script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval' 'unsafe-eval'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: blob:",
+        "media-src 'self' data: blob:",
+        "font-src 'self' data:",
+        f"connect-src 'self' https://cdn.jsdelivr.net{ws_src}",
+        "worker-src 'self' blob:",
+        "manifest-src 'self'",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'self'",
+        "frame-ancestors 'self'",
+    ])
 
 
 def create_app() -> web.Application:

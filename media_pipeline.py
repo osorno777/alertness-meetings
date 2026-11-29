@@ -113,6 +113,8 @@ PRESET_DESTINATIONS: list[dict[str, Any]] = [
         "name_en": "Bautistas Históricos — iVoox (Podcast RSS)",
         "url": "https://www.ivoox.com/podcast-bautistas-historicos_sq_f1809080_1.html",
         "rtmp_url": "",
+        # John 29 Nov: in BH, iVoox + YouTube + local recording start ticked ("so go live is easy");
+        # the host can untick per meeting; other brands start unticked.
         "default_brands": ["bh"],
     },
     {

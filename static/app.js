@@ -86,7 +86,7 @@
       clip_send_chat: "Enviar al Chat", clip_save: "⬇ Guardar",
       z_record: "Grabar", z_pause: "Pausar", z_live: "En Vivo", z_vbg: "Fondo",
       z_react: "Reacciones", z_rename: "Renombrar", z_end: "Finalizar",
-      show_pw: "Mostrar contraseña", remember_pw: "Recordar contraseña en este navegador",
+      show_pw: "Mostrar contraseña",
       int_channels_sub: "Pega una sola vez la clave de transmisión (Stream Key) de cada canal. BH marca por defecto BH YouTube + BH iVoox + Disco Local; Alertness marca Alertness Books Facebook.",
       chg_pw_sub: "Cambia la contraseña de anfitrión en vivo (se aplica al instante; también usable desde adminBH.php y alertnessai.com).",
       cur_pw_lbl: "Contraseña Actual", new_pw_lbl: "Nueva Contraseña (mín. 8 caracteres)", btn_change_pw: "Cambiar Contraseña",
@@ -177,7 +177,7 @@
       clip_send_chat: "Send to Chat", clip_save: "⬇ Save",
       z_record: "Record", z_pause: "Pause", z_live: "Go Live", z_vbg: "Background",
       z_react: "React", z_rename: "Rename", z_end: "Leave",
-      show_pw: "Show password", remember_pw: "Remember password on this browser",
+      show_pw: "Show password",
       int_channels_sub: "Paste each channel's Stream Key once. BH defaults to BH YouTube + BH iVoox + Local Disk; Alertness defaults to Alertness Books Facebook.",
       chg_pw_sub: "Change the Host Admin password live (takes effect immediately; also callable by adminBH.php & alertnessai.com).",
       cur_pw_lbl: "Current Password", new_pw_lbl: "New Password (min 8 chars)", btn_change_pw: "Change Host Password",
@@ -519,11 +519,11 @@
   function promptHostLogin(afterAction = null) {
     state.pendingHostAction = afterAction;
     $("hostLoginErr").classList.add("hidden");
-    let remembered = "";
-    try { remembered = localStorage.getItem("meetings_remember_pw") || ""; } catch (_) {}
-    $("inpHostPassword").value = remembered;
+    // The host password is never kept by this page (an XSS would yield the permanent credential); the 12-hour
+    // session cookie covers repeat visits, and the browser's own password manager may offer to save it.
+    try { localStorage.removeItem("meetings_remember_pw"); } catch (_) {}
+    $("inpHostPassword").value = "";
     $("inpHostPassword").type = $("chkShowHostPw").checked ? "text" : "password";
-    $("chkRememberHostPw").checked = Boolean(remembered);
     openModal("modalHostLogin");
     setTimeout(() => $("inpHostPassword").focus(), 60);
   }
@@ -543,10 +543,7 @@
       $("hostLoginErr").classList.remove("hidden");
       return;
     }
-    try {
-      if ($("chkRememberHostPw").checked) localStorage.setItem("meetings_remember_pw", pw);
-      else localStorage.removeItem("meetings_remember_pw");
-    } catch (_) {}
+    $("inpHostPassword").value = "";
     state.hostAuthed = true;
     updateHostAuthButton();
     closeModal("modalHostLogin");
@@ -578,9 +575,6 @@
     }
     $("inpCurHostPw").value = "";
     $("inpNewHostPw").value = "";
-    try {
-      if (localStorage.getItem("meetings_remember_pw")) localStorage.setItem("meetings_remember_pw", nw);
-    } catch (_) {}
     msg.textContent = state.brand === "bh" ? "✓ Contraseña actualizada" : "✓ Password updated";
     setTimeout(() => (msg.textContent = ""), 4000);
   }
@@ -1212,10 +1206,9 @@
         if (alreadyActive.length) setTimeout(() => speakBroadcastNotice("started", alreadyActive), 500);
         if (state.autoRecordNext && isModerator()) {
           state.autoRecordNext = false;
-          const bhDefaults = state.brand === "bh"
-            ? ["Bautistas Históricos — iVoox", "Disco local"]
-            : ["Local Disk"];
-          setTimeout(() => startRecording({ publishIvoox: state.brand === "bh", destLabels: bhDefaults }), 800);
+          // BH (John 29 Nov): iVoox + local recording on by default, like the Go Live modal's BH defaults.
+          const recDefaults = state.brand === "bh" ? ["Bautistas Históricos — iVoox", "Disco local"] : ["Local Disk"];
+          setTimeout(() => startRecording({ publishIvoox: state.brand === "bh", destLabels: recDefaults }), 800);
         }
         if (state.openLiveAfterJoin && state.isHost) {
           state.openLiveAfterJoin = false;
@@ -1314,10 +1307,12 @@
         break;
 
       case "chat_blocked":
-        if (msg.reason === "rate_limited" || msg.reason === "recipient_left") {
+        if (msg.reason === "rate_limited" || msg.reason === "recipient_left" || msg.reason === "media_rate_limited") {
           toast(state.brand === "bh"
-            ? (msg.reason === "rate_limited" ? "Vas muy rápido: espera un momento." : "Esa persona ya salió; el mensaje no se envió.")
-            : (msg.reason === "rate_limited" ? "Slow down a little." : "That person has left; the message was not sent."));
+            ? (msg.reason === "rate_limited" ? "Vas muy rápido: espera un momento."
+              : msg.reason === "media_rate_limited" ? "Una nota de voz o video cada 20 segundos." : "Esa persona ya salió; el mensaje no se envió.")
+            : (msg.reason === "rate_limited" ? "Slow down a little."
+              : msg.reason === "media_rate_limited" ? "One voice or video note every 20 seconds." : "That person has left; the message was not sent."));
           break;
         }
         toast(state.brand === "bh"
@@ -1346,22 +1341,14 @@
         toast(state.brand === "bh" ? `Silenciado por ${msg.by}` : `Muted by ${msg.by}`);
         break;
 
+      // Microphone and camera are only ever turned ON by the person themselves, after a prompt (each time).
       case "force_unmute":
-        if (state.rawStream && state.rawStream.getAudioTracks().length) {
-          if (state.muted) toggleMic(false);
-          toast(state.brand === "bh" ? `🎙️ Micrófono activado por ${msg.by}` : `🎙️ Microphone unmuted by ${msg.by}`);
-        } else {
-          $("askUnmuteText").textContent = state.brand === "bh"
-            ? `${msg.by} activó tu micrófono.`
-            : `${msg.by} is unmuting your microphone.`;
-          openModal("modalAskUnmute");
-        }
-        break;
-
       case "ask_unmute":
+        state.askKind = "mic";
         $("askUnmuteText").textContent = state.brand === "bh"
           ? `${msg.by} te pide activar tu micrófono.`
           : `${msg.by} is asking you to unmute your microphone.`;
+        $("btnAcceptUnmute").textContent = tr("unmute_now");
         openModal("modalAskUnmute");
         break;
 
@@ -1371,15 +1358,21 @@
         break;
 
       case "force_start_video":
-        if (!state.rawStream || !state.rawStream.getVideoTracks().length) {
-          await initPreviewMedia();
-        }
-        if (state.videoOff) await toggleCamera(false);
-        toast(state.brand === "bh" ? `📷 Cámara activada por ${msg.by}` : `📷 Camera started by ${msg.by}`);
+      case "ask_start_video":
+        state.askKind = "cam";
+        $("askUnmuteText").textContent = state.brand === "bh"
+          ? `${msg.by} te pide encender tu cámara.`
+          : `${msg.by} is asking you to turn on your camera.`;
+        $("btnAcceptUnmute").textContent = state.brand === "bh" ? "Encender Cámara" : "Turn Camera On";
+        openModal("modalAskUnmute");
         break;
 
       case "broadcast_notice":
         speakBroadcastNotice(msg.action, msg.destinations || []);
+        break;
+
+      case "presenter_token":
+        if (msg.presenterToken) state.presenterToken = msg.presenterToken;
         break;
 
       case "presenter_role":
@@ -1824,6 +1817,10 @@
     if (m.media && m.media.dataUrl) {
       if (m.media.kind === "audio") mediaHtml = `<audio controls src="${escapeHtml(m.media.dataUrl)}"></audio>`;
       else if (m.media.kind === "video") mediaHtml = `<video controls playsinline src="${escapeHtml(m.media.dataUrl)}"></video>`;
+    } else if (m.mediaKind) {
+      const es = state.brand === "bh";
+      const what = m.mediaKind === "video" ? (es ? "nota de video" : "video note") : (es ? "nota de voz" : "voice note");
+      mediaHtml = `<div class="muted" style="font-size:.8rem;font-style:italic;">${escapeHtml(es ? `(${what} enviada antes de que entraras)` : `(${what} sent before you joined)`)}</div>`;
     }
     el.innerHTML = `<div class="chat-msg-head">${senderHtml}<span>${t}</span></div>${m.text ? `<div>${escapeHtml(m.text)}</div>` : ""}${mediaHtml}`;
     $("chatMessages").appendChild(el);
@@ -1874,6 +1871,13 @@
     const live = state.room.liveTargets || [];
     $("badgeLive").classList.toggle("hidden", live.length === 0);
     $("liveTargetsLabel").textContent = live.join(" + ");
+    // Everyone (not only the recorder) sees a standing notice while the meeting is recorded or broadcast.
+    const recOn = (state.room.recordingDestinations || []).length > 0;
+    const anyOn = recOn || live.length > 0;
+    $("badgeRecNotice").classList.toggle("hidden", !anyOn);
+    $("badgeRecNotice").textContent = state.brand === "bh"
+      ? (live.length && recOn ? "● Esta reunión se graba y se transmite" : live.length ? "● Esta reunión se transmite en vivo" : "● Esta reunión se graba")
+      : (live.length && recOn ? "● This meeting is recorded and broadcast" : live.length ? "● This meeting is broadcast live" : "● This meeting is being recorded");
 
     const es = state.brand === "bh";
     $("secToggleWaiting").textContent = state.room.waitingRoom
@@ -2670,9 +2674,6 @@
     $("chkShowHostPw").addEventListener("change", (e) => {
       $("inpHostPassword").type = e.target.checked ? "text" : "password";
     });
-    $("chkRememberHostPw").addEventListener("change", (e) => {
-      if (!e.target.checked) { try { localStorage.removeItem("meetings_remember_pw"); } catch (_) {} }
-    });
     $("btnChangeHostPw").addEventListener("click", changeHostPassword);
     $("btnSaveExtraModal").addEventListener("click", async () => {
       await saveIntegrations(true);
@@ -3006,9 +3007,15 @@
     // Reclaim Host, Save Chat, Ask-to-Unmute
     $("btnReclaimHost").addEventListener("click", () => sendWs({ type: "reclaim_host" }));
     $("btnSaveChat").addEventListener("click", saveChatTranscript);
-    $("btnAcceptUnmute").addEventListener("click", () => {
+    $("btnAcceptUnmute").addEventListener("click", async () => {
       closeModal("modalAskUnmute");
-      if (state.muted) toggleMic(false);
+      if (state.askKind === "cam") {
+        if (!state.rawStream || !state.rawStream.getVideoTracks().length) await initPreviewMedia();
+        if (state.videoOff) await toggleCamera(false);
+      } else if (state.muted) {
+        toggleMic(false);
+      }
+      state.askKind = null;
     });
 
     // Zoom Bottom Bar

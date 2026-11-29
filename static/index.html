@@ -524,6 +524,7 @@
           <svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16"><path d="M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3Zm-1.1 13.5-3.4-3.4 1.4-1.4 2 2 4.6-4.6 1.4 1.4-6 6Z"/></svg>
         </span>
         <span id="badgeRec" class="status-pill danger hidden">● REC <span id="recTimer">00:00</span></span>
+        <span id="badgeRecNotice" class="status-pill danger hidden" role="status" aria-live="polite">● REC</span>
         <span id="badgeLive" class="status-pill live hidden">📡 <span id="liveTargetsLabel">LIVE</span></span>
         <div class="view-toggle">
           <button id="btnViewGallery" class="vt-btn active" type="button" data-i18n="view_gallery">Gallery</button>
@@ -950,7 +951,6 @@
       </label>
       <div class="check-group" style="margin-top:4px;">
         <label class="check-row"><input id="chkShowHostPw" type="checkbox" /> <span data-i18n="show_pw">Show password</span></label>
-        <label class="check-row"><input id="chkRememberHostPw" type="checkbox" /> <span data-i18n="remember_pw">Remember password on this browser</span></label>
       </div>
       <div id="hostLoginErr" class="error-banner hidden"></div>
       <div class="modal-foot">

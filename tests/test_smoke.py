@@ -236,12 +236,14 @@ async def run_tests() -> None:
                     # Co-Host moderator controls: mute, unmute, stop_video, start_video, spotlight, broadcast_notice
                     await ws1.send_json({"type": "host_ask_unmute", "peerId": g2_id})
                     assert (await recv_until(ws2, "ask_unmute"))["by"] == "Diacono"
+                    # Unmute is a REQUEST the person accepts (no remote microphone activation)
                     await ws1.send_json({"type": "host_unmute", "peerId": g2_id})
-                    assert (await recv_until(ws2, "force_unmute"))["by"] == "Diacono"
+                    assert (await recv_until(ws2, "ask_unmute"))["by"] == "Diacono"
                     await ws1.send_json({"type": "host_stop_video", "peerId": g2_id})
                     assert (await recv_until(ws2, "force_stop_video"))["by"] == "Diacono"
+                    # Start video is a REQUEST the person accepts (no remote camera activation)
                     await ws1.send_json({"type": "host_start_video", "peerId": g2_id})
-                    assert (await recv_until(ws2, "force_start_video"))["by"] == "Diacono"
+                    assert (await recv_until(ws2, "ask_start_video"))["by"] == "Diacono"
                     await ws1.send_json({"type": "host_spotlight", "peerId": host_id})
                     ru_spot = await recv_until(ws2, "room_updated")
                     assert ru_spot["room"]["spotlightId"] == host_id
@@ -278,9 +280,13 @@ async def run_tests() -> None:
                     cm_aud = await recv_until(ws1, "chat")
                     assert cm_aud["message"]["media"]["kind"] == "audio" and cm_aud["message"]["text"] == "Pregunta"
 
-                    # Change password endpoint (rejects weak/placeholder, accepts strong, then restores)
-                    assert (await host.post(f"{base}/api/auth/change-password", json={"newPassword": "change-me-bad"})).status == 400
-                    assert (await host.post(f"{base}/api/auth/change-password", json={"newPassword": "short"})).status == 400
+                    # Change password endpoint. NEVER touch the real .admin_secret: point it at the temp dir first.
+                    server.ADMIN_SECRET_FILE = tmp / ".admin_secret"
+                    server.ADMIN_PASSWORD_SOURCE = ".admin_secret"
+                    # the current password is REQUIRED (a session alone cannot change it)
+                    assert (await host.post(f"{base}/api/auth/change-password", json={"newPassword": "new-strong-password-2027"})).status == 401
+                    assert (await host.post(f"{base}/api/auth/change-password", json={"currentPassword": TEST_ADMIN_PW, "newPassword": "change-me-bad"})).status == 400
+                    assert (await host.post(f"{base}/api/auth/change-password", json={"currentPassword": TEST_ADMIN_PW, "newPassword": "short"})).status == 400
                     assert (await host.post(f"{base}/api/auth/change-password", json={"currentPassword": TEST_ADMIN_PW, "newPassword": "new-strong-password-2027"})).status == 200
                     assert (await host.post(f"{base}/api/auth/change-password", json={"currentPassword": "new-strong-password-2027", "newPassword": TEST_ADMIN_PW})).status == 200
 
