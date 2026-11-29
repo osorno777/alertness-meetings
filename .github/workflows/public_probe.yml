@@ -45,10 +45,10 @@ jobs:
                 -d '{"password":"probe-x"}' "$BASE/api/auth/login")" 429
           check "cross-site POST" "$(curl -s -m 20 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
                 -H 'Origin: https://evil.example' -d '{}' "$BASE/api/integrations")" 403
-          check "cross-site WebSocket" "$(curl -s -m 20 -o /dev/null -w '%{http_code}' -H 'Connection: Upgrade' \
+          check "cross-site WebSocket" "$(curl --http1.1 -s -m 20 -o /dev/null -w '%{http_code}' -H 'Connection: Upgrade' \
                 -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
                 -H 'Origin: https://evil.example' "$BASE/ws")" 403
-          ws=$(curl -s -m 6 -o /dev/null -w '%{http_code}' -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+          ws=$(curl --http1.1 -s -m 6 -o /dev/null -w '%{http_code}' -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
                 -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' -H "Origin: $BASE" "$BASE/ws" || true)
           check "same-site WebSocket" "$ws" 101
           exit $fail
