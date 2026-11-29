@@ -50,9 +50,21 @@ See `.env.example` for all supported variables:
 - `MEETINGS_HTTPS_PORT` (default `8766`, started automatically when bound to a non-loopback address or when `MEETINGS_ENABLE_LAN_HTTPS=1`)
 - `MEETINGS_ADMIN_PASSWORD` (required for Host Login; auto-generated into `.admin_secret` if unset)
 - `MEETINGS_SESSION_SECRET` (optional stable cookie signing secret)
+- `MEETINGS_TRUST_PROXY` (`1` only behind your own reverse proxy; default `0`)
 - `FFMPEG_PATH` (optional explicit path to `ffmpeg`)
 - `MEETINGS_PODCAST_EMAIL` (contact email for `/feed/ivoox.xml`)
 - `FB_ACCESS_TOKEN` (optional fallback token for Facebook Page video uploads)
+
+## Use it from Claude
+
+This repository also contains a Claude plugin (`claude-plugin/`) that lets Claude open rooms, schedule meetings and write invitations on your own server:
+
+```
+/plugin marketplace add osorno777/alertness-meetings
+/plugin install alertness-meetings@alertness-meetings
+```
+
+See [claude-plugin/README.md](claude-plugin/README.md) and [PRIVACY.md](PRIVACY.md).
 
 ## Tests
 

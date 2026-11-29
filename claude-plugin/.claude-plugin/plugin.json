@@ -1,0 +1,29 @@
+{
+  "name": "alertness-meetings",
+  "version": "0.1.0",
+  "description": "Run your own self-hosted video meetings from Claude: open a room, schedule one-time or recurring meetings (Sunday services, Bible studies, classes) and write invitations in English or Spanish. For the free, open-source Alertness Meetings / Reuniones Bautistas Históricos server.",
+  "author": { "name": "John M. Cobin, Ph.D.", "url": "https://alertnessbooks.com" },
+  "homepage": "https://github.com/osorno777/alertness-meetings",
+  "repository": "https://github.com/osorno777/alertness-meetings",
+  "documentationUrl": "https://github.com/osorno777/alertness-meetings/blob/main/claude-plugin/README.md",
+  "supportUrl": "https://github.com/osorno777/alertness-meetings/issues",
+  "privacyPolicyUrl": "https://github.com/osorno777/alertness-meetings/blob/main/PRIVACY.md",
+  "license": "MIT",
+  "keywords": ["meetings", "video-conferencing", "self-hosted", "church", "bible-study", "scheduling", "spanish", "webrtc"],
+  "userConfig": {
+    "meetings_url": {
+      "type": "string",
+      "title": "Meetings server URL",
+      "description": "Address of your own meetings server, e.g. http://127.0.0.1:8765 or https://meet.example.org",
+      "default": "http://127.0.0.1:8765",
+      "required": false
+    },
+    "meetings_admin_password": {
+      "type": "string",
+      "title": "Host password",
+      "description": "Your server's MEETINGS_ADMIN_PASSWORD (from its .env or .admin_secret).",
+      "sensitive": true,
+      "required": true
+    }
+  }
+}

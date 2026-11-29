@@ -41,12 +41,18 @@ BIND_HOST = MP.read_dotenv_val("MEETINGS_HOST") or "127.0.0.1"
 ENABLE_LAN_HTTPS = (BIND_HOST in ("0.0.0.0", "::")) or (MP.read_dotenv_val("MEETINGS_ENABLE_LAN_HTTPS") == "1")
 VALID_BRANDS = {"bh", "alertness"}
 SESSION_COOKIE = "meetings_host_session"
+TRUST_PROXY = MP.read_dotenv_val("MEETINGS_TRUST_PROXY") == "1"
 SESSION_TTL_SEC = 12 * 3600
 _LOGIN_FAILS: dict[str, list[float]] = defaultdict(list)
 
 
 def _load_or_init_admin_password() -> tuple[str, str]:
     pw = MP.read_dotenv_val("MEETINGS_ADMIN_PASSWORD")
+    if pw and pw.strip().lower().startswith("change-me"):
+        # The .env.example placeholder is public; never accept it as a real password.
+        print("[meetings] MEETINGS_ADMIN_PASSWORD is still the .env.example placeholder: ignored; "
+              "using .admin_secret instead. Set a real password in .env.", flush=True)
+        pw = ""
     if pw:
         return pw, "env"
     if ADMIN_SECRET_FILE.is_file():
@@ -106,7 +112,9 @@ async def handle_auth_status(request: web.Request) -> web.Response:
 
 
 async def handle_auth_login(request: web.Request) -> web.Response:
-    ip = request.headers.get("X-Forwarded-For", "").split(",")[0].strip() or (request.remote or "local")
+    # X-Forwarded-For can be forged by any caller; trust it only behind a declared reverse proxy.
+    fwd = request.headers.get("X-Forwarded-For", "").split(",")[0].strip() if TRUST_PROXY else ""
+    ip = fwd or (request.remote or "local")
     now = time.time()
     recent = [t for t in _LOGIN_FAILS[ip] if now - t < 60.0]
     _LOGIN_FAILS[ip] = recent
@@ -597,7 +605,7 @@ async def handle_schedule_ics(request: web.Request) -> web.Response:
         rrule = "RRULE:FREQ=DAILY\r\n"
     elif s["recurrence"] == "weekly":
         ical_days = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"]
-        byday = ",".join(ical_days[d] for d in (s.get("days") or [start_dt.weekday()]))
+        byday = ",".join(ical_days[d] for d in (s.get("days") or [(start_dt.weekday() + 1) % 7]))  # days use 0 = Sunday
         rrule = f"RRULE:FREQ=WEEKLY;BYDAY={byday}\r\n"
     elif s["recurrence"] == "monthly":
         rrule = "RRULE:FREQ=MONTHLY\r\n"

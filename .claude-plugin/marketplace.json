@@ -1,0 +1,19 @@
+{
+  "name": "alertness-meetings",
+  "owner": {
+    "name": "John M. Cobin, Ph.D.",
+    "url": "https://alertnessbooks.com"
+  },
+  "metadata": {
+    "description": "Free, open-source self-hosted video meetings (Alertness Meetings / Reuniones Bautistas Históricos) you can run from Claude."
+  },
+  "plugins": [
+    {
+      "name": "alertness-meetings",
+      "source": "./claude-plugin",
+      "description": "Run your own self-hosted video meetings from Claude: rooms, recurring schedules and bilingual invitations.",
+      "version": "0.1.0",
+      "category": "productivity"
+    }
+  ]
+}

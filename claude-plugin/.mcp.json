@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "alertness-meetings": {
+      "command": "python3",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/meetings_mcp.py"],
+      "env": {
+        "MEETINGS_URL": "${user_config.meetings_url}",
+        "MEETINGS_ADMIN_PASSWORD": "${user_config.meetings_admin_password}"
+      }
+    }
+  }
+}
