@@ -61,12 +61,23 @@ def load(b, url: str, want_brand: str | None) -> bool:
         if (!d) return false; d.click(); const on = d.classList.contains('active');
         document.getElementById('btnModeWaiting')?.click(); return on; }""")
     brand = pg.evaluate("() => document.documentElement.dataset.brand")
+    # Virtual background: the soft confidence mask is hardened (no see-through "ghost"): low -> 0, high -> 255, monotonic
+    vb = pg.evaluate("""() => { const E = window.VirtualBgEngine;
+        const f = E && E._hardenedMaskForTest; if (!f) return "missing";
+        const c = document.createElement('canvas'); c.width = 256; c.height = 1; const x = c.getContext('2d');
+        const im = x.createImageData(256, 1);
+        for (let i = 0; i < 256; i++) { im.data[i*4] = 255; im.data[i*4+1] = 255; im.data[i*4+2] = 255; im.data[i*4+3] = i; }
+        x.putImageData(im, 0, 0);
+        const out = f(c).getContext('2d').getImageData(0, 0, 256, 1).data;
+        const a = (v) => out[Math.round(v * 255) * 4 + 3];
+        let mono = true; for (let i = 1; i < 256; i++) if (out[i*4+3] < out[(i-1)*4+3]) mono = false;
+        return (a(0.2) === 0 && a(0.75) === 255 && a(0.95) === 255 && mono) ? "ok" : `bad ${a(0.2)} ${a(0.45)} ${a(0.75)} mono=${mono}`; }""")
     switch_hidden = pg.evaluate("() => { const s = document.querySelector('.brand-switch'); return !s || s.classList.contains('hidden') || s.offsetParent === null; }")
     title = pg.title()
     brand_ok = want_brand is None or (brand == want_brand and title == TITLES[want_brand])
-    ok = not errs and not missing and toggled and brand_ok and switch_hidden
+    ok = not errs and not missing and toggled and brand_ok and switch_hidden and vb == "ok"
     print(f"[{'PASS' if ok else 'FAIL'}] {url}: brand={brand} title={title!r}, {len(APP_IDS)} ids, missing={missing[:10]}, "
-          f"errors={len(errs)}, buttons respond={toggled}, guest sees brand switch={not switch_hidden}")
+          f"errors={len(errs)}, buttons respond={toggled}, guest sees brand switch={not switch_hidden}, vbg mask={vb}")
     for e in errs[:10]:
         print("      ", e)
     ctx.close()

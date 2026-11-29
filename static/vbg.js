@@ -53,7 +53,8 @@ window.VirtualBgEngine = (() => {
           seg = new window.SelfieSegmentation({
             locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation@${MP_VER}/${file}`,
           });
-          seg.setOptions({ modelSelection: 1 });
+          // 0 = general model (256x256): a cleaner person outline than the faster landscape model (1)
+          seg.setOptions({ modelSelection: 0 });
           seg.onResults(onSegResults);
           segReady = true;
         }
@@ -97,21 +98,51 @@ window.VirtualBgEngine = (() => {
     }
   }
 
+  // The model's mask is a soft CONFIDENCE map: drawn as-is, every unsure pixel of the person (shirt, hair, dim
+  // light) becomes partly transparent and the background shows through ("ghost", John 29 Nov). Harden it at the
+  // mask's own small size (cheap): below LO -> background, above HI -> solid person, a short smooth ramp between.
+  const MASK_LO = 0.30, MASK_HI = 0.60;
+  let hardCanvas = null, hardCtx = null;
+
+  function hardenedMask(mask) {
+    const mw = mask.width || 256, mh = mask.height || 256;
+    if (!hardCanvas) {
+      hardCanvas = document.createElement("canvas");
+      hardCtx = hardCanvas.getContext("2d", { willReadFrequently: true });
+    }
+    if (hardCanvas.width !== mw || hardCanvas.height !== mh) { hardCanvas.width = mw; hardCanvas.height = mh; }
+    hardCtx.clearRect(0, 0, mw, mh);
+    hardCtx.drawImage(mask, 0, 0, mw, mh);
+    const img = hardCtx.getImageData(0, 0, mw, mh);
+    const d = img.data;
+    // Confidence lives in alpha; some builds put it in red with alpha 255 -> use whichever channel varies.
+    let alphaVaries = false;
+    for (let i = 3; i < d.length; i += 4 * 97) { if (d[i] !== 255) { alphaVaries = true; break; } }
+    const lo = MASK_LO * 255, span = (MASK_HI - MASK_LO) * 255;
+    for (let i = 0; i < d.length; i += 4) {
+      const c = alphaVaries ? d[i + 3] : d[i];
+      let t = (c - lo) / span;
+      t = t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
+      d[i] = d[i + 1] = d[i + 2] = 255;
+      d[i + 3] = Math.round(t * 255);
+    }
+    hardCtx.putImageData(img, 0, 0);
+    return hardCanvas;
+  }
+
   function onSegResults(results) {
     if (!ctx || !canvas || mode === "none") return;
     const w = canvas.width, h = canvas.height;
     const preset = PRESETS.find((p) => p.id === mode) || PRESETS[0];
-    // 1. Cut out the FULL-RES crisp live camera frame (srcVideo, not downscaled results.image)
-    //    using a lightly feathered segmentation mask so edges are smooth while face & text stay HD sharp.
+    // 1. Person = the EXACT frame the mask was computed from (results.image; the live video has already moved on,
+    //    which drew a second, offset outline), cut out with the hardened mask scaled up smoothly (soft edge only).
     maskCtx.clearRect(0, 0, w, h);
     maskCtx.save();
     maskCtx.imageSmoothingEnabled = true;
     maskCtx.imageSmoothingQuality = "high";
-    maskCtx.filter = "blur(1.5px)";
-    maskCtx.drawImage(results.segmentationMask, 0, 0, w, h);
-    maskCtx.filter = "none";
+    maskCtx.drawImage(hardenedMask(results.segmentationMask), 0, 0, w, h);
     maskCtx.globalCompositeOperation = "source-in";
-    maskCtx.drawImage(srcVideo && srcVideo.readyState >= 2 ? srcVideo : results.image, 0, 0, w, h);
+    maskCtx.drawImage(results.image, 0, 0, w, h);
     maskCtx.restore();
     // 2. Paint sharp HD background on main canvas, then overlay crisp HD foreground
     ctx.clearRect(0, 0, w, h);
@@ -221,5 +252,6 @@ window.VirtualBgEngine = (() => {
     setCustomImage,
     getMode: () => mode,
     hasCustom: () => Boolean(customDataUrl),
+    _hardenedMaskForTest: hardenedMask,
   };
 })();
