@@ -9,6 +9,7 @@ in the host's own browser.
 """
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -16,12 +17,34 @@ import urllib.request
 
 VERSION = "0.1.0"
 BASE = (os.environ.get("MEETINGS_URL") or "http://127.0.0.1:8765").rstrip("/")
-PASSWORD = os.environ.get("MEETINGS_ADMIN_PASSWORD") or ""
+PASSWORD = (os.environ.get("MEETINGS_ADMIN_PASSWORD") or "").strip()  # .admin_secret ends with a newline
 BRANDS = ("alertness", "bh")
+SUPPORTED = ("2025-06-18", "2025-03-26", "2024-11-05")  # MCP protocol versions this tools-only server speaks
 
 
 class ApiError(Exception):
     pass
+
+
+def redact(text):
+    """Never let the host password reach Claude, whatever an error message contains."""
+    text = str(text)
+    if not PASSWORD:
+        return text
+    # the literal password and its escaped forms (repr, JSON, bytes-repr) as they can appear in error messages
+    forms = {PASSWORD, repr(PASSWORD)[1:-1], json.dumps(PASSWORD)[1:-1], ascii(PASSWORD)[1:-1],
+             repr(PASSWORD.encode("utf-8"))[2:-1]}
+    for f in sorted((f for f in forms if f), key=len, reverse=True):
+        text = text.replace(f, "***")
+    return text
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):  # urllib would forward the Authorization header to the new host
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
 
 
 def api(method, path, body=None, auth=True, raw=False):
@@ -37,14 +60,20 @@ def api(method, path, body=None, auth=True, raw=False):
         headers["Authorization"] = "Bearer " + PASSWORD
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=20) as r:
+        with _OPENER.open(req, timeout=20) as r:
             payload = r.read()
     except urllib.error.HTTPError as e:
         if e.code == 401:
             raise ApiError("The server refused the host password (HTTP 401). Check MEETINGS_ADMIN_PASSWORD.")
-        if e.code == 429:
-            raise ApiError("Too many failed logins from this address; wait a minute and try again.")
+        if e.code in (301, 302, 303, 307, 308):
+            raise ApiError(f"The server answered with a redirect (HTTP {e.code}). Set MEETINGS_URL to the final "
+                           "address (for example https:// instead of http://).")
         raise ApiError(f"HTTP {e.code} from {path}")
+    except ValueError as e:  # e.g. a password with characters an HTTP header cannot carry
+        # never include the exception text: it can quote the header (and so the password) in escaped form
+        raise ApiError("The request could not be sent: the host password contains characters an HTTP header "
+                       "cannot carry (for example a line break or a non-Latin letter). Re-enter it in the "
+                       "plugin settings.")
     except (urllib.error.URLError, OSError) as e:
         raise ApiError(f"Cannot reach the meetings server at {BASE} ({getattr(e, 'reason', e)}). "
                        "Is it running? Set MEETINGS_URL if it is not on this machine.")
@@ -53,8 +82,36 @@ def api(method, path, body=None, auth=True, raw=False):
     return json.loads(payload.decode("utf-8") or "{}")
 
 
+def q(v):
+    return urllib.parse.quote(str(v), safe="")
+
+
 def join_url(code, brand):
-    return f"{BASE}/?room={urllib.parse.quote(code)}&brand={brand}"
+    return f"{BASE}/?room={q(code)}&brand={brand}"
+
+
+def check_inputs(args):
+    t = str(args.get("time") or "11:00")
+    if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", t):
+        raise ApiError("time must be HH:MM in 24-hour form, e.g. 19:30.")
+    d = str(args.get("date") or "")
+    if d and not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])", d):
+        raise ApiError("date must be YYYY-MM-DD.")
+    rec = str(args.get("recurrence") or "once")
+    if rec not in ("once", "daily", "weekly", "monthly"):
+        raise ApiError("recurrence must be once, daily, weekly or monthly.")
+    if rec in ("once", "monthly") and not d:
+        raise ApiError(f"A {rec} meeting needs a date (YYYY-MM-DD).")
+    days = args.get("days") or []
+    if not isinstance(days, list) or any(type(x) is not int or not 0 <= x <= 6 for x in days):
+        raise ApiError("days must be a list of whole numbers 0-6 (0 = Sunday).")
+    if rec == "weekly" and not days:
+        raise ApiError("A weekly meeting needs at least one day in days (0 = Sunday ... 6 = Saturday).")
+    try:
+        dur = int(args.get("duration_min") or 60)
+    except (TypeError, ValueError):
+        raise ApiError("duration_min must be a whole number of minutes (15-480).")
+    return t, d, rec, days, max(15, min(480, dur))
 
 
 def brand_of(args):
@@ -66,13 +123,21 @@ def brand_of(args):
 
 def t_status(args):
     h = api("GET", "/api/health", auth=False)
-    return {k: h.get(k) for k in ("ok", "version", "service", "activeRooms", "activeParticipants", "ffmpegReady")} \
-        | {"server": BASE}
+    out = {k: h.get(k) for k in ("ok", "version", "service", "activeRooms", "activeParticipants", "ffmpegReady")}
+    out["server"] = BASE
+    if PASSWORD:
+        out["hostPasswordAccepted"] = bool(api("GET", "/api/auth/status").get("authenticated"))
+    else:
+        out["hostPasswordAccepted"] = False
+        out["note"] = "MEETINGS_ADMIN_PASSWORD is not set; host tools will fail."
+    if BASE.startswith("http://") and not re.match(r"http://(127\.0\.0\.1|localhost|\[::1\])(:|/|$)", BASE):
+        out["warning"] = "MEETINGS_URL uses plain http:// to another computer: the host password travels unencrypted."
+    return out
 
 
 def t_list_rooms(args):
-    q = f"?brand={brand_of(args)}" if args.get("brand") else ""
-    rooms = api("GET", "/api/rooms" + q, auth=False).get("rooms", [])
+    qs = f"?brand={brand_of(args)}" if args.get("brand") else ""
+    rooms = api("GET", "/api/rooms" + qs, auth=False).get("rooms", [])
     for r in rooms:
         r["joinUrl"] = join_url(r.get("code", ""), r.get("brand", "alertness"))
     return {"rooms": rooms}
@@ -90,24 +155,24 @@ def t_create_room(args):
 
 
 def t_list_schedules(args):
-    q = f"?brand={brand_of(args)}" if args.get("brand") else ""
-    items = api("GET", "/api/schedules" + q).get("schedules", [])
+    qs = f"?brand={brand_of(args)}" if args.get("brand") else ""
+    items = api("GET", "/api/schedules" + qs).get("schedules", [])
     for s in items:
         s["joinUrl"] = join_url(s.get("code", ""), s.get("brand", "alertness"))
-        s["icsUrl"] = f"{BASE}/api/schedules/{urllib.parse.quote(s.get('id', ''))}/ics"
+        s["icsUrl"] = f"{BASE}/api/schedules/{q(s.get('id', ''))}/ics"
     return {"schedules": items}
 
 
 def t_schedule(args):
     brand = brand_of(args)
+    t, d, rec, days, dur = check_inputs(args)
     body = {"brand": brand, "title": str(args.get("title") or ""), "code": str(args.get("code") or ""),
-            "recurrence": str(args.get("recurrence") or "once"), "days": list(args.get("days") or []),
-            "date": str(args.get("date") or ""), "time": str(args.get("time") or "11:00"),
-            "durationMin": int(args.get("duration_min") or 60), "waitingRoom": bool(args.get("waiting_room", False)),
+            "recurrence": rec, "days": days, "date": d, "time": t,
+            "durationMin": dur, "waitingRoom": bool(args.get("waiting_room", False)),
             "passcode": str(args.get("passcode") or ""), "notes": str(args.get("notes") or "")}
     s = api("POST", "/api/schedules", body).get("schedule", {})
     s["joinUrl"] = join_url(s.get("code", ""), brand)
-    s["icsUrl"] = f"{BASE}/api/schedules/{urllib.parse.quote(s.get('id', ''))}/ics"
+    s["icsUrl"] = f"{BASE}/api/schedules/{q(s.get('id', ''))}/ics"
     return {"schedule": s}
 
 
@@ -115,7 +180,7 @@ def t_delete_schedule(args):
     sid = str(args.get("id") or "").strip()
     if not sid:
         raise ApiError("id is required (from list_schedules).")
-    return api("DELETE", "/api/schedules/" + urllib.parse.quote(sid))
+    return api("DELETE", "/api/schedules/" + q(sid))
 
 
 def t_list_recordings(args):
@@ -186,11 +251,17 @@ def reply(mid, result=None, error=None):
 
 
 def handle(msg):
+    if not isinstance(msg, dict):
+        reply(None, error={"code": -32600, "message": "Invalid request"})
+        return
     method, mid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
+    if not isinstance(params, dict):
+        params = {}
     if mid is None:  # notification (e.g. notifications/initialized): no reply
         return
     if method == "initialize":
-        reply(mid, {"protocolVersion": params.get("protocolVersion") or "2025-06-18",
+        asked = params.get("protocolVersion")
+        reply(mid, {"protocolVersion": asked if asked in SUPPORTED else SUPPORTED[0],
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "alertness-meetings", "version": VERSION}})
     elif method == "ping":
@@ -198,7 +269,8 @@ def handle(msg):
     elif method == "tools/list":
         reply(mid, {"tools": tool_defs()})
     elif method == "tools/call":
-        t = BY_NAME.get(params.get("name"))
+        name = params.get("name")
+        t = BY_NAME.get(name) if isinstance(name, str) else None
         if not t:
             reply(mid, error={"code": -32602, "message": f"Unknown tool: {params.get('name')}"})
             return
@@ -207,9 +279,9 @@ def handle(msg):
             reply(mid, {"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False, indent=1)}],
                         "isError": False})
         except ApiError as e:
-            reply(mid, {"content": [{"type": "text", "text": str(e)}], "isError": True})
-        except Exception as e:  # never crash the server on one bad call
-            reply(mid, {"content": [{"type": "text", "text": f"Unexpected error: {type(e).__name__}: {e}"}],
+            reply(mid, {"content": [{"type": "text", "text": redact(e)}], "isError": True})
+        except Exception as e:  # never crash on one bad call; never echo the password
+            reply(mid, {"content": [{"type": "text", "text": redact(f"Unexpected error: {type(e).__name__}: {e}")}],
                         "isError": True})
     else:
         reply(mid, error={"code": -32601, "message": f"Method not found: {method}"})
@@ -230,7 +302,10 @@ def main():
         except json.JSONDecodeError:
             reply(None, error={"code": -32700, "message": "Parse error"})
             continue
-        handle(msg)
+        try:
+            handle(msg)
+        except Exception as e:  # a malformed message must never take the server down
+            reply(None, error={"code": -32603, "message": redact(f"Internal error: {type(e).__name__}")})
 
 
 if __name__ == "__main__":

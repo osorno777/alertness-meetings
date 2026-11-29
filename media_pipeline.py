@@ -102,7 +102,7 @@ DEFAULT_INTEGRATIONS: dict[str, Any] = {
     "ivoox_podcast_email": "",
     "ivoox_podcast_description": "Predicaciones, estudios bíblicos y reuniones.",
     "ivoox_public_base_url": "",
-    "ivoox_auto_feed": True,
+    "ivoox_auto_feed": False,  # privacy-first: host opts in
     "auto_convert_mp4_mp3": True,
 }
 

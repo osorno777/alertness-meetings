@@ -90,12 +90,24 @@ def _verify_session(cookie_val: str) -> bool:
     return hmac.compare_digest(sig, expected)
 
 
+def _client_ip(request: web.Request) -> str:
+    # X-Forwarded-For can be forged by any caller; trust it only behind a declared reverse proxy.
+    fwd = request.headers.get("X-Forwarded-For", "").split(",")[0].strip() if TRUST_PROXY else ""
+    return fwd or (request.remote or "local")
+
+
 def is_host_authenticated(request: web.Request) -> bool:
     auth_hdr = request.headers.get("Authorization", "")
     if auth_hdr.startswith("Bearer "):
         tok = auth_hdr[7:].strip()
+        ip = _client_ip(request)
+        now = time.time()
+        _LOGIN_FAILS[ip] = [t for t in _LOGIN_FAILS[ip] if now - t < 60.0]
+        if len(_LOGIN_FAILS[ip]) >= 10:
+            return False  # same limit as /api/auth/login
         if tok and secrets.compare_digest(tok, ADMIN_PASSWORD):
             return True
+        _LOGIN_FAILS[ip].append(now)
     return _verify_session(request.cookies.get(SESSION_COOKIE, ""))
 
 
@@ -112,9 +124,7 @@ async def handle_auth_status(request: web.Request) -> web.Response:
 
 
 async def handle_auth_login(request: web.Request) -> web.Response:
-    # X-Forwarded-For can be forged by any caller; trust it only behind a declared reverse proxy.
-    fwd = request.headers.get("X-Forwarded-For", "").split(",")[0].strip() if TRUST_PROXY else ""
-    ip = fwd or (request.remote or "local")
+    ip = _client_ip(request)
     now = time.time()
     recent = [t for t in _LOGIN_FAILS[ip] if now - t < 60.0]
     _LOGIN_FAILS[ip] = recent
@@ -401,8 +411,8 @@ def cleanup_empty_rooms() -> None:
 
 
 def request_origin(request: web.Request) -> str:
-    scheme = request.headers.get("X-Forwarded-Proto") or request.scheme
-    host = request.headers.get("X-Forwarded-Host") or request.host
+    scheme = (request.headers.get("X-Forwarded-Proto") if TRUST_PROXY else None) or request.scheme
+    host = (request.headers.get("X-Forwarded-Host") if TRUST_PROXY else None) or request.host
     return f"{scheme}://{host}"
 
 
@@ -685,7 +695,7 @@ async def _process_recording_bg(rec_id: str, webm_path: Path) -> None:
     rec["convertError"] = conv.get("error")
     rec["status"] = "ready"
     cfg = MP.load_integrations()
-    rec["ivooxPublished"] = bool(conv.get("mp3") and cfg.get("ivoox_auto_feed", True))
+    rec["ivooxPublished"] = bool(conv.get("mp3") and cfg.get("ivoox_auto_feed", False))
     save_db(db)
 
     mp4_path = MP.RECORDINGS_DIR / rec["mp4"] if rec.get("mp4") else None

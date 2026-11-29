@@ -135,11 +135,16 @@ async def run_tests() -> None:
                     assert (await guest.get(f"{base}/recordings/{ready['mp4']}")).status == 401
                     assert (await guest.get(f"{base}/recordings/{ready['webm']}")).status == 401
                     assert (await host.get(f"{base}/recordings/{ready['mp4']}")).status == 200
+                    # auto-feed is OFF by default: the MP3 stays private until the host publishes it to the feed
+                    assert ready.get("ivooxPublished") is not True
+                    assert (await guest.get(f"{base}/recordings/{ready['mp3']}")).status != 200
+                    pub = await host.post(f"{base}/api/recordings/{rec_id}/publish", json={"target": "ivoox", "enabled": True})
+                    assert pub.status == 200
                     assert (await guest.get(f"{base}/recordings/{ready['mp3']}")).status == 200
                     rss = await (await guest.get(f"{base}/feed/ivoox.xml")).text()
                     root = ET.fromstring(rss)
                     assert any(ready["mp3"] in e.attrib.get("url", "") for e in root.findall(".//enclosure"))
-                    print("[PASS] ffmpeg WebM -> MP4 (host-only) + MP3 (iVoox public RSS)")
+                    print("[PASS] ffmpeg WebM -> MP4 (host-only) + MP3 private by default, public only after host publishes to iVoox RSS")
 
                 # --- 5. 2-client WebSocket signaling ---
                 rc = await (await host.post(f"{base}/api/rooms", json={

@@ -745,7 +745,7 @@
       $("intIvooxTitle").value = d.ivoox_podcast_title || "";
       $("intIvooxAuthor").value = d.ivoox_podcast_author || "";
       $("intIvooxDesc").value = d.ivoox_podcast_description || "";
-      $("intIvooxAuto").checked = d.ivoox_auto_feed !== false;
+      $("intIvooxAuto").checked = d.ivoox_auto_feed === true;
       $("intCustomUrl").value = d.custom_rtmp_url || "";
     } catch (_) {}
   }
