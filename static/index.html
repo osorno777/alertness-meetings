@@ -8,7 +8,7 @@
   <link id="manifestLink" rel="manifest" href="/manifest.webmanifest?brand=alertness" />
   <link id="iconLink" rel="icon" type="image/png" href="/static/icon-alertness-192.png" />
   <link id="appleIconLink" rel="apple-touch-icon" href="/static/icon-alertness-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261129e" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261129f" />
 </head>
 <body>
   <!-- ==================== WORKPLACE SHELL (HOME / SCHEDULE / RECORDINGS / STREAMING / DOWNLOAD) ==================== -->
@@ -279,20 +279,101 @@
       <section id="tab-integrations" class="tab-pane">
         <div class="two-col-wide">
           <div class="card">
-            <h2>📺 YouTube Live &amp; Auto-Upload</h2>
-            <label class="field">
-              <span>YouTube Live RTMP URL</span>
-              <input id="intYtUrl" type="text" value="rtmp://a.rtmp.youtube.com/live2" />
-            </label>
-            <label class="field">
-              <span>YouTube Live Stream Key <small class="muted" id="intYtKeyStatus"></small></span>
-              <input id="intYtKey" type="password" placeholder="xxxx-xxxx-xxxx-xxxx-xxxx" autocomplete="off" />
-            </label>
-            <label class="field">
-              <span>YouTube OAuth Token Path (for automatic recording uploads)</span>
-              <input id="intYtOauth" type="text" placeholder="./youtube_token.json" />
-            </label>
+            <h2>📺 Built-In Channels — YouTube, Facebook &amp; iVoox</h2>
+            <p class="muted" data-i18n="int_channels_sub">Paste each channel's live Stream Key once. Keys are stored only on your server (never returned raw). BH defaults to BH YouTube + BH iVoox + Local Disk; Alertness defaults to Alertness Books Facebook.</p>
+
+            <div class="dest-cfg-row">
+              <div class="dest-cfg-head">
+                <strong>📺 Bautistas Históricos — YouTube</strong>
+                <a href="https://www.youtube.com/@bautistashistoricos2692" target="_blank" rel="noopener">youtube.com/@bautistashistoricos2692 ↗</a>
+              </div>
+              <label class="field">
+                <span>Stream Key <small class="muted" id="intBhYtStatus"></small></span>
+                <input id="intBhYtKey" type="password" placeholder="YouTube Live Stream Key (BH)" autocomplete="off" />
+              </label>
+            </div>
+
+            <div class="dest-cfg-row">
+              <div class="dest-cfg-head">
+                <strong>🎙️ Bautistas Históricos — iVoox (ministerio.php)</strong>
+                <a href="https://www.ivoox.com/podcast-bautistas-historicos_sq_f1809080_1.html" target="_blank" rel="noopener">ivoox.com/podcast-bautistas-historicos ↗</a>
+              </div>
+              <div class="muted" style="font-size:.8rem;">RSS Feed: <code>/feed/ivoox.xml</code> (auto-updated when iVoox is checked on broadcast/recording)</div>
+            </div>
+
+            <div class="dest-cfg-row">
+              <div class="dest-cfg-head">
+                <strong>📘 Alertness Books — Facebook</strong>
+                <a href="https://www.facebook.com/profile.php?id=61588611983402" target="_blank" rel="noopener">Page ID 1048749331646945 ↗</a>
+              </div>
+              <label class="field">
+                <span>Stream Key <small class="muted" id="intAbFbStatus"></small></span>
+                <input id="intAbFbKey" type="password" placeholder="Facebook Live Stream Key (Alertness Books)" autocomplete="off" />
+              </label>
+            </div>
+
+            <div class="dest-cfg-row">
+              <div class="dest-cfg-head">
+                <strong>📘 EscapeAmericaNow — Facebook</strong>
+                <a href="https://www.facebook.com/Escapeamerica2" target="_blank" rel="noopener">facebook.com/Escapeamerica2 ↗</a>
+              </div>
+              <label class="field">
+                <span>Stream Key <small class="muted" id="intEanFbStatus"></small></span>
+                <input id="intEanFbKey" type="password" placeholder="Facebook Live Stream Key (EscapeAmericaNow)" autocomplete="off" />
+              </label>
+            </div>
+
+            <div class="dest-cfg-row">
+              <div class="dest-cfg-head">
+                <strong>📺 El Mundo del Pistolero de Reñaca — YouTube</strong>
+                <a href="https://www.youtube.com/@DrJohnCobin" target="_blank" rel="noopener">youtube.com/@DrJohnCobin ↗</a>
+              </div>
+              <label class="field">
+                <span>Stream Key <small class="muted" id="intPistYtStatus"></small></span>
+                <input id="intPistYtKey" type="password" placeholder="YouTube Live Stream Key (Pistolero de Reñaca)" autocomplete="off" />
+              </label>
+            </div>
+
+            <hr class="sep" />
+            <h3>➕ Up to 3 Extra Facebook / YouTube / iVoox / RTMP Sites</h3>
+            <div id="customDestEditor" class="custom-dest-editor"></div>
+          </div>
+
+          <div class="card">
+            <h2>🔐 Host Admin Password</h2>
+            <p class="muted" data-i18n="chg_pw_sub">Change the Host Admin password live (takes effect immediately; also callable by adminBH.php &amp; alertnessai.com).</p>
             <div class="field-2col">
+              <label class="field">
+                <span data-i18n="cur_pw_lbl">Current Password</span>
+                <input id="inpCurHostPw" type="password" autocomplete="current-password" />
+              </label>
+              <label class="field">
+                <span data-i18n="new_pw_lbl">New Password (min 8 chars)</span>
+                <input id="inpNewHostPw" type="password" autocomplete="new-password" />
+              </label>
+            </div>
+            <div class="btn-row" style="margin-bottom:8px;">
+              <button id="btnChangeHostPw" class="btn btn-secondary btn-sm" type="button" data-i18n="btn_change_pw">Change Host Password</button>
+              <span id="chgPwMsg" class="save-msg"></span>
+            </div>
+
+            <hr class="sep" />
+            <h2>⚙️ Fallback RTMP, Auto-Upload &amp; iVoox RSS</h2>
+            <div class="field-2col">
+              <label class="field">
+                <span>Default YouTube RTMP URL</span>
+                <input id="intYtUrl" type="text" value="rtmp://a.rtmp.youtube.com/live2" />
+              </label>
+              <label class="field">
+                <span>Fallback YouTube Key <small class="muted" id="intYtKeyStatus"></small></span>
+                <input id="intYtKey" type="password" placeholder="Optional fallback key" autocomplete="off" />
+              </label>
+            </div>
+            <div class="field-2col">
+              <label class="field">
+                <span>YouTube OAuth Token Path</span>
+                <input id="intYtOauth" type="text" placeholder="./youtube_token.json" />
+              </label>
               <label class="field">
                 <span>Default Privacy</span>
                 <select id="intYtPrivacy">
@@ -301,25 +382,23 @@
                   <option value="private">Private</option>
                 </select>
               </label>
-              <label class="check-row" style="align-self:end;padding-bottom:8px;">
-                <input id="intYtAuto" type="checkbox" /> <span>Auto-upload MP4 after recording</span>
+            </div>
+            <label class="check-row"><input id="intYtAuto" type="checkbox" /> <span>Auto-upload MP4 to YouTube after recording</span></label>
+
+            <div class="field-2col" style="margin-top:8px;">
+              <label class="field">
+                <span>Default Facebook RTMPS URL</span>
+                <input id="intFbUrl" type="text" value="rtmps://live-api-s.facebook.com:443/rtmp/" />
+              </label>
+              <label class="field">
+                <span>Fallback Facebook Key <small class="muted" id="intFbKeyStatus"></small></span>
+                <input id="intFbKey" type="password" placeholder="Optional fallback key" autocomplete="off" />
               </label>
             </div>
-
-            <hr class="sep" />
-            <h2>📘 Facebook Live &amp; Auto-Upload</h2>
-            <label class="field">
-              <span>Facebook Live RTMPS Server</span>
-              <input id="intFbUrl" type="text" value="rtmps://live-api-s.facebook.com:443/rtmp/" />
-            </label>
-            <label class="field">
-              <span>Facebook Live Stream Key <small class="muted" id="intFbKeyStatus"></small></span>
-              <input id="intFbKey" type="password" placeholder="FB-..." autocomplete="off" />
-            </label>
             <div class="field-2col">
               <label class="field">
                 <span>Facebook Page ID</span>
-                <input id="intFbPageId" type="text" placeholder="123456789012345" />
+                <input id="intFbPageId" type="text" placeholder="1048749331646945" />
               </label>
               <label class="field">
                 <span>Facebook Page Token <small class="muted" id="intFbTokStatus"></small></span>
@@ -327,35 +406,20 @@
               </label>
             </div>
             <label class="check-row"><input id="intFbAuto" type="checkbox" /> <span>Auto-upload MP4 to Facebook Page after recording</span></label>
-          </div>
-
-          <div class="card">
-            <h2>🎙️ iVoox Automatic Podcast Publishing</h2>
-            <p class="muted" data-i18n="ivoox_help">In iVoox Creator Studio -> Upload Podcast -> "Import via RSS Feed", paste your RSS URL once. Every recording you mark for iVoox converts to 192 kbps MP3 and appears on iVoox automatically.</p>
-            <label class="field">
-              <span>Podcast Title</span>
-              <input id="intIvooxTitle" type="text" />
-            </label>
-            <label class="field">
-              <span>Author / Host</span>
-              <input id="intIvooxAuthor" type="text" />
-            </label>
-            <label class="field">
-              <span>Description</span>
-              <input id="intIvooxDesc" type="text" />
-            </label>
-            <label class="check-row"><input id="intIvooxAuto" type="checkbox" checked /> <span>Automatically publish every new recording MP3 to the iVoox RSS feed</span></label>
 
             <hr class="sep" />
-            <h2>📡 Custom RTMP (Rumble / Restream / Church Site)</h2>
-            <label class="field">
-              <span>Custom RTMP URL</span>
-              <input id="intCustomUrl" type="text" placeholder="rtmp://..." />
-            </label>
-            <label class="field">
-              <span>Custom RTMP Key</span>
-              <input id="intCustomKey" type="password" autocomplete="off" />
-            </label>
+            <h3>🎙️ iVoox RSS Metadata</h3>
+            <label class="field"><span>Podcast Title</span><input id="intIvooxTitle" type="text" /></label>
+            <div class="field-2col">
+              <label class="field"><span>Author / Host</span><input id="intIvooxAuthor" type="text" /></label>
+              <label class="field"><span>Description</span><input id="intIvooxDesc" type="text" /></label>
+            </div>
+            <label class="check-row"><input id="intIvooxAuto" type="checkbox" /> <span>Auto-publish every new MP3 to /feed/ivoox.xml by default</span></label>
+
+            <div class="field-2col" style="margin-top:8px;">
+              <label class="field"><span>Legacy Custom RTMP URL</span><input id="intCustomUrl" type="text" placeholder="rtmp://..." /></label>
+              <label class="field"><span>Legacy Custom RTMP Key</span><input id="intCustomKey" type="password" autocomplete="off" /></label>
+            </div>
 
             <div class="btn-row" style="margin-top:16px;">
               <button id="btnSaveIntegrations" class="btn btn-primary" type="button" data-i18n="btn_save_settings">Save Settings</button>
@@ -488,6 +552,38 @@
         <!-- Dedicated Main Stage underneath the Top Video Strip -->
         <div id="spotlightArea" class="spotlight-area hidden"></div>
 
+        <!-- Slide / Hymnal / Greek-Hebrew Presentation Stage (below centered top video strip) -->
+        <div id="slideDeckStage" class="content-stage slide-stage hidden">
+          <div class="slide-body-wrap">
+            <img id="activeSlideImg" class="slide-img hidden" alt="Presentation slide" />
+            <div id="activeSlideText" class="slide-text-card hidden">
+              <div id="activeSlideTitle" class="slide-text-title"></div>
+              <div id="activeSlideBody" class="slide-text-body"></div>
+              <div id="activeSlideFooter" class="slide-text-footer"></div>
+            </div>
+          </div>
+          <div class="slide-nav-bar presenter-only hidden">
+            <button id="btnSlidePrev" class="btn btn-secondary btn-xs" type="button">◀ Prev</button>
+            <span id="slideCounterLbl" class="muted" style="font-size:.8rem;"></span>
+            <button id="btnSlideNext" class="btn btn-secondary btn-xs" type="button">Next ▶</button>
+            <button id="btnSlideClose" class="btn btn-danger btn-xs" type="button" data-i18n="stop_present">Stop Slide</button>
+          </div>
+        </div>
+
+        <!-- Live Text / Hymn Lyrics / Lower-Third Overlay (works over Video, Slides, or Screen Share!) -->
+        <div id="stageTextOverlay" class="stage-text-overlay hidden">
+          <div id="stageOverlayTitle" class="sto-title"></div>
+          <div id="stageOverlayBody" class="sto-body"></div>
+          <button id="btnClearOverlayStage" class="sto-close presenter-only hidden" type="button" title="Hide Overlay">✕</button>
+        </div>
+
+        <!-- Live Worship Audio / Organ-Piano Bar -->
+        <div id="stageAudioBar" class="stage-audio-bar hidden">
+          <span id="stageAudioLabel">🎹 Playing Hymn</span>
+          <audio id="stageAudioEl" class="hidden"></audio>
+          <button id="btnStopStageAudio" class="btn btn-danger btn-xs presenter-only hidden" type="button">⏹ Stop</button>
+        </div>
+
         <!-- Shared Screen Stage (edge-to-edge matte black like Zoom BH.png + floating Annotate pen!) -->
         <div id="screenShareStage" class="content-stage screen-stage hidden">
           <div class="screen-video-wrap">
@@ -582,8 +678,11 @@
 
           <div id="peopleList" class="people-list"></div>
 
-          <div class="panel-footer-actions">
+          <div class="panel-footer-actions" style="flex-wrap:wrap;">
             <button id="btnPanelInvite" class="btn btn-secondary btn-sm" type="button" data-i18n="copy_invite">Copy Invite</button>
+            <button id="btnShareEmail" class="btn btn-ghost btn-xs" type="button" title="Email Invite">📧 Email</button>
+            <button id="btnShareWa" class="btn btn-ghost btn-xs" type="button" title="WhatsApp Invite">💬 WA</button>
+            <button id="btnShareTg" class="btn btn-ghost btn-xs" type="button" title="Telegram Invite">✈️ TG</button>
             <button id="btnPanelMuteAll" class="btn btn-ghost btn-sm mod-only hidden" type="button" data-i18n="mute_all">Mute All</button>
             <button id="btnReclaimHost" class="btn btn-primary btn-xs hidden" type="button" data-i18n="reclaim_host">Reclaim Host</button>
           </div>
@@ -600,6 +699,21 @@
             <div class="chat-to-row">
               <span data-i18n="chat_to">To:</span>
               <select id="selChatTarget" class="select-xs"></select>
+            </div>
+            <div class="chat-media-tools">
+              <button id="btnChatVoice" class="btn btn-ghost btn-xs" type="button" data-i18n="chat_voice_btn">🎙️ Voice Note</button>
+              <button id="btnChatVideo" class="btn btn-ghost btn-xs" type="button" data-i18n="chat_video_btn">🎥 Video Note</button>
+              <span id="chatClipRecBadge" class="status-pill danger hidden">● 00:00</span>
+            </div>
+            <div id="chatMediaPreview" class="chat-media-preview hidden">
+              <div id="chatMediaPlayer"></div>
+              <div class="btn-row">
+                <button id="btnSendClipChat" class="btn btn-primary btn-xs" type="button" data-i18n="clip_send_chat">Send to Chat</button>
+                <button id="btnSendClipWa" class="btn btn-secondary btn-xs" type="button">💬 WhatsApp</button>
+                <button id="btnSendClipTg" class="btn btn-secondary btn-xs" type="button">✈️ Telegram</button>
+                <button id="btnSaveClip" class="btn btn-ghost btn-xs" type="button" data-i18n="clip_save">⬇ Save</button>
+                <button id="btnDiscardClip" class="btn btn-ghost btn-xs" type="button">✕</button>
+              </div>
             </div>
             <div class="chat-input-row">
               <input id="inpChat" type="text" maxlength="1500" autocomplete="off" />
@@ -643,6 +757,11 @@
           <span id="badgeChat" class="zbadge alert hidden">0</span>
         </button>
 
+        <button id="btnHandBar" class="zbtn" type="button">
+          <span class="zico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 11V6a1.5 1.5 0 0 0-3 0v4M15 10V4.5a1.5 1.5 0 0 0-3 0V10M12 10V5.5a1.5 1.5 0 0 0-3 0V12M9 12V8.5a1.5 1.5 0 0 0-3 0V14c0 4.4 3.1 7.5 7 7.5 3.6 0 6.5-2.7 6.5-6.5v-4a1.5 1.5 0 0 0-3 0"/></svg></span>
+          <span class="zlbl" id="lblHandBar" data-i18n="z_hand">Raise Hand</span>
+        </button>
+
         <button id="btnReact" class="zbtn" type="button">
           <span class="zico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 21s-7-4.5-9-9.2C1.6 8.5 3.7 5 7.2 5c2 0 3.7 1.1 4.8 2.8C13.1 6.1 14.8 5 16.8 5 20.3 5 22.4 8.5 21 11.8 19 16.5 12 21 12 21Z"/></svg></span>
           <span class="zlbl" data-i18n="z_react">React</span>
@@ -656,6 +775,11 @@
         <button id="btnWhiteboard" class="zbtn" type="button">
           <span class="zico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="m8 12 3-3 2 2 3-3M8 21l2-4m6 4-2-4"/></svg></span>
           <span class="zlbl" id="lblWhiteboard" data-i18n="z_wb">Whiteboard</span>
+        </button>
+
+        <button id="btnPresent" class="zbtn presenter-only hidden" type="button">
+          <span class="zico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4M7 8h5M7 12h10"/></svg></span>
+          <span class="zlbl" data-i18n="z_present">Slides / Sound</span>
         </button>
 
         <button id="btnSecurity" class="zbtn mod-only hidden" type="button">
@@ -762,30 +886,26 @@
     </div>
   </div>
 
-  <!-- Go Live (YouTube Live / Facebook Live / Custom RTMP) Modal -->
+  <!-- Go Live & Recording Destinations Modal (YouTube, Facebook, iVoox, Local Disk + up to 3 Custom Sites) -->
   <div id="modalLive" class="modal hidden">
-    <div class="modal-card">
+    <div class="modal-card lg">
       <div class="modal-head">
-        <h3 data-i18n="live_modal_title">Go Live — YouTube Live &amp; Facebook Live</h3>
+        <h3 data-i18n="live_modal_title">Broadcast &amp; Recording Destinations</h3>
         <button class="icon-close" data-close-modal="modalLive" type="button">✕</button>
       </div>
-      <p class="muted" data-i18n="live_modal_sub">Simulcast this meeting live via ffmpeg RTMP/RTMPS to YouTube, Facebook, or any RTMP server simultaneously.</p>
-      <div class="live-check-card">
-        <label class="check-row"><input id="liveChkYt" type="checkbox" checked /> <strong>📺 YouTube Live</strong></label>
-        <input id="liveKeyYt" type="password" placeholder="Optional override stream key (uses saved key if blank)" />
-      </div>
-      <div class="live-check-card">
-        <label class="check-row"><input id="liveChkFb" type="checkbox" /> <strong>📘 Facebook Live</strong></label>
-        <input id="liveKeyFb" type="password" placeholder="Optional override stream key (uses saved key if blank)" />
-      </div>
-      <div class="live-check-card">
-        <label class="check-row"><input id="liveChkCustom" type="checkbox" /> <strong>📡 Custom RTMP</strong></label>
-        <input id="liveUrlCustom" type="text" placeholder="rtmp://... (uses saved if blank)" />
-      </div>
+      <p class="muted" data-i18n="live_modal_sub">Choose where to stream live and/or record. A voice announcement informs participants automatically when connected.</p>
+      <div id="liveDestList" class="live-dest-list"></div>
+      <details class="custom-dest-details">
+        <summary data-i18n="live_extra_sites">➕ Add / Configure up to 3 extra YouTube, Facebook, or iVoox sites</summary>
+        <div id="liveExtraSlots" class="custom-dest-editor" style="margin-top:8px;"></div>
+        <div class="btn-row" style="margin-top:8px;">
+          <button id="btnSaveExtraModal" class="btn btn-secondary btn-xs" type="button" data-i18n="save">Save</button>
+        </div>
+      </details>
       <div id="liveModalStatus" class="muted" style="margin-top:8px;"></div>
       <div class="modal-foot">
-        <button id="btnStopLiveStream" class="btn btn-danger hidden" type="button" data-i18n="stop_live">Stop Live Stream</button>
-        <button id="btnStartLiveStream" class="btn btn-primary" type="button" data-i18n="start_live">Start Live Broadcast</button>
+        <button id="btnStopLiveStream" class="btn btn-danger hidden" type="button" data-i18n="stop_live">Stop Live &amp; Recording</button>
+        <button id="btnStartLiveStream" class="btn btn-primary" type="button" data-i18n="start_live">Start Broadcast / Recording</button>
       </div>
     </div>
   </div>
@@ -821,6 +941,10 @@
         <span data-i18n="host_login_pw">Host Admin Password</span>
         <input id="inpHostPassword" type="password" autocomplete="current-password" />
       </label>
+      <div class="check-group" style="margin-top:4px;">
+        <label class="check-row"><input id="chkShowHostPw" type="checkbox" /> <span data-i18n="show_pw">Show password</span></label>
+        <label class="check-row"><input id="chkRememberHostPw" type="checkbox" /> <span data-i18n="remember_pw">Remember password on this browser</span></label>
+      </div>
       <div id="hostLoginErr" class="error-banner hidden"></div>
       <div class="modal-foot">
         <button class="btn btn-ghost btn-sm" data-close-modal="modalHostLogin" type="button" data-i18n="cancel">Cancel</button>
@@ -844,11 +968,97 @@
     </div>
   </div>
 
+  <!-- Host / Co-Host / Presenter Modal: Slides (PDF/Images/Greek-Hebrew), Text/Hymn Overlay & Organ/Piano Audio -->
+  <div id="modalPresent" class="modal hidden">
+    <div class="modal-card lg">
+      <div class="modal-head">
+        <h3 data-i18n="pres_modal_title">Slides, Hymnal, On-Screen Text &amp; Worship Sound</h3>
+        <button class="icon-close" data-close-modal="modalPresent" type="button">✕</button>
+      </div>
+      <div class="pres-tabs">
+        <button class="ptab active" data-pres-tab="slides" type="button" data-i18n="pres_tab_slides">📊 Slides / Files</button>
+        <button class="ptab" data-pres-tab="text" type="button" data-i18n="pres_tab_text">📜 Text / Hymn</button>
+        <button class="ptab" data-pres-tab="audio" type="button" data-i18n="pres_tab_audio">🎹 Organ / Piano / Sound</button>
+      </div>
+
+      <!-- Tab 1: Upload & Present Slides / PDFs / Greek-Hebrew / Hymnal Pages -->
+      <div id="presPane-slides" class="pres-pane">
+        <p class="muted" data-i18n="pres_slides_sub">Upload PDFs, images, hymnal pages, Greek/Hebrew slides, or MP3/WAV tracks for this meeting, then click any slide to show it on screen.</p>
+        <div class="btn-row" style="margin-bottom:10px;">
+          <label class="btn btn-primary btn-sm" style="cursor:pointer;">
+            <span data-i18n="pres_upload_files">+ Upload Slides / PDF / Hymnal / Audio</span>
+            <input id="inpSlideFiles" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.mp3,.wav,.ogg,.xml,.musicxml" multiple hidden />
+          </label>
+          <button id="btnStopSlideModal" class="btn btn-ghost btn-sm" type="button" data-i18n="stop_present">Stop Slide</button>
+          <span id="slideUploadStatus" class="muted"></span>
+        </div>
+        <div id="slideDeckGrid" class="slide-deck-grid"></div>
+      </div>
+
+      <!-- Tab 2: Add On-Screen Text / Hymn Lyrics / Greek-Hebrew Text Slide -->
+      <div id="presPane-text" class="pres-pane hidden">
+        <label class="field">
+          <span data-i18n="pres_text_mode">Display Mode</span>
+          <select id="selOverlayMode">
+            <option value="fullscreen_slide">Full-Screen Slide (Hymn Lyrics / Greek-Hebrew / Scripture)</option>
+            <option value="lower_third">Lower-Third Banner over Video / Screen (Zoom BH style)</option>
+            <option value="fullscreen">Centered Overlay Card</option>
+          </select>
+        </label>
+        <label class="field">
+          <span data-i18n="pres_text_title">Title / Hymn Name / Verse Reference</span>
+          <input id="inpOverlayTitle" type="text" maxlength="160" placeholder="Himno #1 — Castillo Fuerte / Romanos 8:28 (κατὰ πρόθεσιν)" />
+        </label>
+        <label class="field">
+          <span data-i18n="pres_text_body">Lyrics, Sermon Points, or Greek / Hebrew Text</span>
+          <textarea id="inpOverlayBody" rows="6" maxlength="3000" placeholder="Castillo fuerte es nuestro Dios..."></textarea>
+        </label>
+        <div class="btn-row">
+          <button id="btnShowOverlay" class="btn btn-primary btn-sm" type="button" data-i18n="pres_show_screen">Show on Screen</button>
+          <button id="btnHideOverlay" class="btn btn-ghost btn-sm" type="button" data-i18n="pres_hide_screen">Clear Text</button>
+        </div>
+      </div>
+
+      <!-- Tab 3: Organ / Piano Worship Synthesizer + Uploaded Audio Tracks -->
+      <div id="presPane-audio" class="pres-pane hidden">
+        <p class="muted" data-i18n="pres_audio_sub">Play church Pipe Organ or Grand Piano accompaniment from built-in Baptist hymn tunes, uploaded MusicXML sheet music, custom notes, or uploaded MP3/WAV tracks.</p>
+        <div class="field-2col">
+          <label class="field">
+            <span data-i18n="pres_instrument">Instrument</span>
+            <select id="selSynthInst">
+              <option value="organ">🎹 Pipe Organ / Órgano</option>
+              <option value="piano">🎼 Grand Piano / Piano</option>
+            </select>
+          </label>
+          <label class="field">
+            <span data-i18n="pres_bpm">Tempo (BPM)</span>
+            <input id="inpSynthBpm" type="number" min="40" max="180" value="92" />
+          </label>
+        </div>
+        <label class="field">
+          <span data-i18n="pres_hymn_tune">Classic Public-Domain Hymn Tune</span>
+          <select id="selHymnTune"></select>
+        </label>
+        <label class="field">
+          <span data-i18n="pres_notes_lbl">Notes (from MusicXML or typed, e.g. G4:2 A4:1 B4:1 C5:2)</span>
+          <textarea id="inpSynthNotes" rows="3" maxlength="2500" placeholder="Leave blank to use selected hymn tune, or upload a .musicxml file in Tab 1"></textarea>
+        </label>
+        <div class="btn-row">
+          <button id="btnPlaySynth" class="btn btn-primary btn-sm" type="button" data-i18n="pres_play_music">▶ Play for Everyone</button>
+          <button id="btnStopSynth" class="btn btn-danger btn-sm" type="button" data-i18n="pres_stop_music">⏹ Stop Music</button>
+        </div>
+        <hr class="sep" />
+        <div id="roomAudioList" class="recs-list"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/vbg.js?v=20261129e"></script>
-  <script src="/static/wb.js?v=20261129e"></script>
-  <script src="/static/app.js?v=20261129e"></script>
+  <script src="/static/vbg.js?v=20261129f"></script>
+  <script src="/static/wb.js?v=20261129f"></script>
+  <script src="/static/hymn_synth.js?v=20261129f"></script>
+  <script src="/static/app.js?v=20261129f"></script>
 </body>
 </html>

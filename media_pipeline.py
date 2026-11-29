@@ -85,20 +85,94 @@ def read_dotenv_val(key: str) -> str:
     return ""
 
 
+PRESET_DESTINATIONS: list[dict[str, Any]] = [
+    {
+        "id": "local_disk",
+        "kind": "local",
+        "name_es": "Guardar en disco local (Grabación MP4 + MP3)",
+        "name_en": "Save to Local Disk (MP4 + MP3 Recording)",
+        "url": "",
+        "rtmp_url": "",
+        "default_brands": ["bh"],
+    },
+    {
+        "id": "bh_youtube",
+        "kind": "youtube",
+        "name_es": "Bautistas Históricos — YouTube",
+        "name_en": "Bautistas Históricos — YouTube",
+        "url": "https://www.youtube.com/@bautistashistoricos2692",
+        "rtmp_url": "rtmp://a.rtmp.youtube.com/live2",
+        "key_field": "bh_youtube_stream_key",
+        "fallback_key_field": "youtube_stream_key",
+        "default_brands": ["bh"],
+    },
+    {
+        "id": "bh_ivoox",
+        "kind": "ivoox",
+        "name_es": "Bautistas Históricos — iVoox (Podcast RSS)",
+        "name_en": "Bautistas Históricos — iVoox (Podcast RSS)",
+        "url": "https://www.ivoox.com/podcast-bautistas-historicos_sq_f1809080_1.html",
+        "rtmp_url": "",
+        "default_brands": ["bh"],
+    },
+    {
+        "id": "ab_facebook",
+        "kind": "facebook",
+        "name_es": "Alertness Books — Facebook",
+        "name_en": "Alertness Books — Facebook",
+        "url": "https://www.facebook.com/profile.php?id=61588611983402",
+        "rtmp_url": "rtmps://live-api-s.facebook.com:443/rtmp/",
+        "key_field": "ab_facebook_stream_key",
+        "fallback_key_field": "facebook_stream_key",
+        "default_brands": ["alertness"],
+    },
+    {
+        "id": "ean_facebook",
+        "kind": "facebook",
+        "name_es": "EscapeAmericaNow — Facebook",
+        "name_en": "EscapeAmericaNow — Facebook",
+        "url": "https://www.facebook.com/Escapeamerica2",
+        "rtmp_url": "rtmps://live-api-s.facebook.com:443/rtmp/",
+        "key_field": "ean_facebook_stream_key",
+        "default_brands": [],
+    },
+    {
+        "id": "pistolero_youtube",
+        "kind": "youtube",
+        "name_es": "El Mundo del Pistolero de Reñaca — YouTube",
+        "name_en": "El Mundo del Pistolero de Reñaca — YouTube",
+        "url": "https://www.youtube.com/@DrJohnCobin",
+        "rtmp_url": "rtmp://a.rtmp.youtube.com/live2",
+        "key_field": "pistolero_youtube_stream_key",
+        "default_brands": [],
+    },
+]
+
+DEFAULT_CUSTOM_SLOTS: list[dict[str, Any]] = [
+    {"id": "custom_1", "platform": "youtube", "name": "", "url": "", "rtmp_url": "", "stream_key": ""},
+    {"id": "custom_2", "platform": "facebook", "name": "", "url": "", "rtmp_url": "", "stream_key": ""},
+    {"id": "custom_3", "platform": "ivoox", "name": "", "url": "", "rtmp_url": "", "stream_key": ""},
+]
+
 DEFAULT_INTEGRATIONS: dict[str, Any] = {
     "youtube_rtmp_url": "rtmp://a.rtmp.youtube.com/live2",
     "youtube_stream_key": "",
+    "bh_youtube_stream_key": "",
+    "pistolero_youtube_stream_key": "",
     "youtube_client_secret_path": "",
     "youtube_token_path": str(BASE_DIR / "youtube_token.json"),
     "youtube_privacy": "unlisted",
     "youtube_auto_upload": False,
     "facebook_rtmp_url": "rtmps://live-api-s.facebook.com:443/rtmp/",
     "facebook_stream_key": "",
-    "facebook_page_id": "",
+    "ab_facebook_stream_key": "",
+    "ean_facebook_stream_key": "",
+    "facebook_page_id": "1048749331646945",
     "facebook_access_token": "",
     "facebook_auto_upload": False,
     "custom_rtmp_url": "",
     "custom_rtmp_key": "",
+    "custom_destinations": [dict(x) for x in DEFAULT_CUSTOM_SLOTS],
     "ivoox_podcast_title": "Reuniones Bautistas Históricos",
     "ivoox_podcast_author": "Alertness Meetings",
     "ivoox_podcast_email": "",
@@ -109,8 +183,34 @@ DEFAULT_INTEGRATIONS: dict[str, Any] = {
 }
 
 
+def _normalize_custom_slots(raw: Any, existing: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    ex_map = {str(x.get("id")): x for x in (existing or []) if isinstance(x, dict)}
+    out: list[dict[str, Any]] = []
+    src_list = raw if isinstance(raw, list) else []
+    for i in range(3):
+        cid = f"custom_{i + 1}"
+        item = src_list[i] if i < len(src_list) and isinstance(src_list[i], dict) else {}
+        prev = ex_map.get(cid, DEFAULT_CUSTOM_SLOTS[i])
+        plat = str(item.get("platform") or prev.get("platform") or "youtube").lower()
+        if plat not in ("youtube", "facebook", "ivoox", "rtmp"):
+            plat = "youtube"
+        new_key = str(item.get("stream_key") if "stream_key" in item else prev.get("stream_key") or "").strip()
+        if new_key.startswith("••••"):
+            new_key = str(prev.get("stream_key") or "").strip()
+        out.append({
+            "id": cid,
+            "platform": plat,
+            "name": str(item.get("name") if "name" in item else prev.get("name") or "").strip()[:80],
+            "url": str(item.get("url") if "url" in item else prev.get("url") or "").strip()[:240],
+            "rtmp_url": str(item.get("rtmp_url") if "rtmp_url" in item else prev.get("rtmp_url") or "").strip()[:240],
+            "stream_key": new_key[:256],
+        })
+    return out
+
+
 def load_integrations() -> dict[str, Any]:
     cfg = dict(DEFAULT_INTEGRATIONS)
+    cfg["custom_destinations"] = [dict(x) for x in DEFAULT_CUSTOM_SLOTS]
     if INTEGRATIONS_FILE.is_file():
         try:
             saved = json.loads(INTEGRATIONS_FILE.read_text(encoding="utf-8"))
@@ -118,6 +218,7 @@ def load_integrations() -> dict[str, Any]:
                 cfg.update(saved)
         except Exception:
             pass
+    cfg["custom_destinations"] = _normalize_custom_slots(cfg.get("custom_destinations"))
     if not cfg.get("facebook_access_token"):
         tok = read_dotenv_val("FB_ACCESS_TOKEN")
         if tok:
@@ -131,13 +232,28 @@ def save_integrations(patch: dict[str, Any]) -> dict[str, Any]:
     if "youtube_oauth_token_path" in patch and "youtube_token_path" not in patch:
         patch = dict(patch, youtube_token_path=patch["youtube_oauth_token_path"])
     for k in DEFAULT_INTEGRATIONS:
-        if k in patch:
-            # Don't wipe stored secrets if UI sends masked placeholder
-            if isinstance(patch[k], str) and patch[k].startswith("••••"):
-                continue
-            cur[k] = patch[k]
+        if k not in patch:
+            continue
+        if k == "custom_destinations":
+            cur["custom_destinations"] = _normalize_custom_slots(patch[k], cur.get("custom_destinations"))
+            continue
+        if isinstance(patch[k], str) and patch[k].startswith("••••"):
+            continue
+        cur[k] = patch[k]
     INTEGRATIONS_FILE.write_text(json.dumps(cur, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return load_integrations()
+
+
+_SECRET_KEYS = (
+    "youtube_stream_key",
+    "bh_youtube_stream_key",
+    "pistolero_youtube_stream_key",
+    "facebook_stream_key",
+    "ab_facebook_stream_key",
+    "ean_facebook_stream_key",
+    "facebook_access_token",
+    "custom_rtmp_key",
+)
 
 
 def public_integrations_view() -> dict[str, Any]:
@@ -145,11 +261,35 @@ def public_integrations_view() -> dict[str, Any]:
     cfg = load_integrations()
     out = dict(cfg)
     fb_env = bool(read_dotenv_val("FB_ACCESS_TOKEN"))
-    for secret_k in ("youtube_stream_key", "facebook_stream_key", "facebook_access_token", "custom_rtmp_key"):
+    for secret_k in _SECRET_KEYS:
         val = str(out.pop(secret_k, "") or "")
         is_set = bool(val) or (secret_k == "facebook_access_token" and fb_env)
         out[secret_k + "_set"] = is_set
         out[secret_k + "_masked"] = ("••••" + val[-4:]) if len(val) >= 4 else ("••••" if is_set else "")
+    masked_custom = []
+    for c in cfg.get("custom_destinations", []):
+        kval = str(c.get("stream_key") or "")
+        masked_custom.append({
+            "id": c["id"],
+            "platform": c["platform"],
+            "name": c["name"],
+            "url": c["url"],
+            "rtmp_url": c["rtmp_url"],
+            "stream_key_set": bool(kval),
+            "stream_key_masked": ("••••" + kval[-4:]) if len(kval) >= 4 else ("••••" if kval else ""),
+        })
+    out["custom_destinations"] = masked_custom
+    presets_pub = []
+    for p in PRESET_DESTINATIONS:
+        item = dict(p)
+        kf = p.get("key_field")
+        fkf = p.get("fallback_key_field")
+        if kf:
+            item["key_set"] = bool(out.get(kf + "_set") or (fkf and out.get(fkf + "_set")))
+        else:
+            item["key_set"] = True
+        presets_pub.append(item)
+    out["presets"] = presets_pub
     out["youtube_oauth_token_path"] = out.get("youtube_token_path", "")
     out["ffmpeg_path"] = find_ffmpeg() or ""
     out["ffmpeg_ready"] = bool(out["ffmpeg_path"])

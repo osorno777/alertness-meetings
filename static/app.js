@@ -61,8 +61,28 @@
       waiting_queue_title: "En Sala de Espera", copy_invite: "Copiar Invitación", mute_all: "Silenciar Todos",
       chat_to: "Para:", send: "Enviar",
       z_security: "Seguridad", z_people: "Participantes", z_chat: "Chat", z_share: "Compartir",
-      z_wb: "Pizarra", z_record: "Grabar", z_pause: "Pausar", z_live: "En Vivo", z_vbg: "Fondo",
+      z_wb: "Pizarra", z_present: "Slides / Sonido", z_hand: "Mano", z_hand_down: "Bajar Mano",
+      stop_present: "Cerrar Diapositiva",
+      pres_modal_title: "Diapositivas, Himnario, Texto en Pantalla y Música",
+      pres_tab_slides: "📊 Diapositivas / Archivos", pres_tab_text: "📜 Texto / Himno", pres_tab_audio: "🎹 Órgano / Piano / Audio",
+      pres_slides_sub: "Sube PDFs, imágenes, páginas del himnario, láminas de griego/hebreo o audios MP3/WAV y haz clic para proyectarlos.",
+      pres_upload_files: "+ Subir Diapositivas / PDF / Himnario / Audio",
+      pres_text_mode: "Modo en Pantalla", pres_text_title: "Título / Himno / Cita Bíblica",
+      pres_text_body: "Letra, Puntos del Sermón o Texto en Griego / Hebreo",
+      pres_show_screen: "Mostrar en Pantalla", pres_hide_screen: "Quitar Texto",
+      pres_audio_sub: "Reproduce acompañamiento de Órgano o Piano desde himnos clásicos, archivos MusicXML, notas o pistas MP3/WAV.",
+      pres_instrument: "Instrumento", pres_bpm: "Tempo (BPM)", pres_hymn_tune: "Himno Clásico",
+      pres_notes_lbl: "Notas (de MusicXML o escritas, ej. G4:2 A4:1 B4:1 C5:2)",
+      pres_play_music: "▶ Reproducir para Todos", pres_stop_music: "⏹ Detener Música",
+      chat_voice_btn: "🎙️ Nota de Voz", chat_video_btn: "🎥 Nota de Video",
+      clip_send_chat: "Enviar al Chat", clip_save: "⬇ Guardar",
+      z_record: "Grabar", z_pause: "Pausar", z_live: "En Vivo", z_vbg: "Fondo",
       z_react: "Reacciones", z_rename: "Renombrar", z_end: "Finalizar",
+      show_pw: "Mostrar contraseña", remember_pw: "Recordar contraseña en este navegador",
+      int_channels_sub: "Pega una sola vez la clave de transmisión (Stream Key) de cada canal. BH marca por defecto BH YouTube + BH iVoox + Disco Local; Alertness marca Alertness Books Facebook.",
+      chg_pw_sub: "Cambia la contraseña de anfitrión en vivo (se aplica al instante; también usable desde adminBH.php y alertnessai.com).",
+      cur_pw_lbl: "Contraseña Actual", new_pw_lbl: "Nueva Contraseña (mín. 8 caracteres)", btn_change_pw: "Cambiar Contraseña",
+      live_extra_sites: "➕ Agregar / Configurar hasta 3 sitios extra de YouTube, Facebook o iVoox",
       stop_share_mod: "Detener Pantalla", wb_clear_mine: "Borrar Mío", wb_clear_all: "Borrar Todo",
       wb_save_png: "Guardar PNG", wb_close: "Cerrar", wb_readonly: "Solo lectura — Anfitrión y Coanfitriones pueden dibujar",
       reclaim_host: "Reclamar Anfitrión", save_chat: "Guardar Chat",
@@ -127,9 +147,29 @@
       admit_all: "Admit All", view_queue: "View", panel_people: "Participants", panel_chat: "Chat",
       waiting_queue_title: "Waiting Room", copy_invite: "Copy Invite", mute_all: "Mute All",
       chat_to: "To:", send: "Send",
-      z_security: "Security", z_people: "Participants", z_chat: "Chat", z_share: "Share Screen",
-      z_wb: "Whiteboard", z_record: "Record", z_pause: "Pause", z_live: "Go Live", z_vbg: "Background",
-      z_react: "Reactions", z_rename: "Rename", z_end: "End",
+      z_security: "Host tools", z_people: "Participants", z_chat: "Chat", z_share: "Share",
+      z_wb: "Whiteboard", z_present: "Slides / Sound", z_hand: "Raise Hand", z_hand_down: "Lower Hand",
+      stop_present: "Stop Slide",
+      pres_modal_title: "Slides, Hymnal, On-Screen Text & Worship Sound",
+      pres_tab_slides: "📊 Slides / Files", pres_tab_text: "📜 Text / Hymn", pres_tab_audio: "🎹 Organ / Piano / Sound",
+      pres_slides_sub: "Upload PDFs, images, hymnal pages, Greek/Hebrew slides, or MP3/WAV tracks, then click any slide to show it on screen.",
+      pres_upload_files: "+ Upload Slides / PDF / Hymnal / Audio",
+      pres_text_mode: "Display Mode", pres_text_title: "Title / Hymn Name / Verse Reference",
+      pres_text_body: "Lyrics, Sermon Points, or Greek / Hebrew Text",
+      pres_show_screen: "Show on Screen", pres_hide_screen: "Clear Text",
+      pres_audio_sub: "Play church Pipe Organ or Grand Piano accompaniment from classic hymn tunes, uploaded MusicXML, notes, or MP3/WAV tracks.",
+      pres_instrument: "Instrument", pres_bpm: "Tempo (BPM)", pres_hymn_tune: "Classic Hymn Tune",
+      pres_notes_lbl: "Notes (from MusicXML or typed, e.g. G4:2 A4:1 B4:1 C5:2)",
+      pres_play_music: "▶ Play for Everyone", pres_stop_music: "⏹ Stop Music",
+      chat_voice_btn: "🎙️ Voice Note", chat_video_btn: "🎥 Video Note",
+      clip_send_chat: "Send to Chat", clip_save: "⬇ Save",
+      z_record: "Record", z_pause: "Pause", z_live: "Go Live", z_vbg: "Background",
+      z_react: "React", z_rename: "Rename", z_end: "Leave",
+      show_pw: "Show password", remember_pw: "Remember password on this browser",
+      int_channels_sub: "Paste each channel's Stream Key once. BH defaults to BH YouTube + BH iVoox + Local Disk; Alertness defaults to Alertness Books Facebook.",
+      chg_pw_sub: "Change the Host Admin password live (takes effect immediately; also callable by adminBH.php & alertnessai.com).",
+      cur_pw_lbl: "Current Password", new_pw_lbl: "New Password (min 8 chars)", btn_change_pw: "Change Host Password",
+      live_extra_sites: "➕ Add / Configure up to 3 extra YouTube, Facebook, or iVoox sites",
       stop_share_mod: "Stop Share", wb_clear_mine: "Clear Mine", wb_clear_all: "Clear All",
       wb_save_png: "Save PNG", wb_close: "Close", wb_readonly: "View only — Host & Co-Hosts can draw",
       reclaim_host: "Reclaim Host", save_chat: "Save Chat",
@@ -186,7 +226,13 @@
     myPeerId: null,
     isHost: false,
     isCoHost: false,
+    canPresent: false,
     hostToken: null,
+    presenterToken: null,
+    slides: [],
+    activeSlide: null,
+    textOverlay: null,
+    audioState: null,
     room: null,
     peers: new Map(),      // peerId -> info
     pcs: new Map(),        // peerId -> RTCPeerConnection
@@ -207,10 +253,13 @@
     recChunks: [],
     recStartTs: 0,
     recTimerId: null,
-    // Live RTMP Streaming
+    recPublishIvoox: false,
+    recActiveLabels: [],
+    // Live RTMP Streaming & Integrations cache
     liveWs: null,
     liveRecorder: null,
     liveActive: false,
+    integrationsCache: null,
     // Composite canvas loop (shared by recording & live stream)
     compCanvas: null,
     compCtx: null,
@@ -224,7 +273,34 @@
     openLiveAfterJoin: false,
     hostAuthed: false,
     pendingHostAction: null,
+    recPublishIvoox: false,
+    recDestLabels: [],
+    integrations: null,
+    clipRecorder: null,
+    clipKind: null,
+    clipStream: null,
+    clipChunks: [],
+    clipBlob: null,
+    clipTimerId: null,
+    clipStartTs: 0,
   };
+
+  function saveDisplayName(nm) {
+    const clean = (nm || "").trim().slice(0, 50);
+    if (!clean) return;
+    try {
+      localStorage.setItem("meetings_name", clean);
+      localStorage.setItem(`meetings_name_${state.brand}`, clean);
+    } catch (_) {}
+  }
+
+  function loadSavedDisplayName(brandId) {
+    try {
+      return localStorage.getItem(`meetings_name_${brandId}`) || localStorage.getItem("meetings_name") || "";
+    } catch (_) {
+      return "";
+    }
+  }
 
   function isModerator() {
     return Boolean(state.isHost || state.isCoHost);
@@ -303,6 +379,10 @@
     if (!$("inpTitle").value.trim() || $("inpTitle").value === BRANDS.bh.defaultRoomTitle || $("inpTitle").value === BRANDS.alertness.defaultRoomTitle) {
       $("inpTitle").value = b.defaultRoomTitle;
     }
+    const rememberedName = loadSavedDisplayName(b.id);
+    if (rememberedName && (!$("inpName").value.trim() || $("callView").classList.contains("hidden"))) {
+      $("inpName").value = rememberedName;
+    }
     $("iibText").textContent = tr("invite_banner");
     updateDownloadLinks();
     renderVbgChoices();
@@ -346,10 +426,69 @@
     updateHostAuthButton();
   }
 
+  function saveRememberedName(nm) {
+    const clean = (nm || "").trim();
+    if (!clean) return;
+    try {
+      localStorage.setItem("meetings_name", clean);
+      localStorage.setItem(`meetings_name_${state.brand}`, clean);
+    } catch (_) {}
+  }
+
+  function loadRememberedName(brandId) {
+    try {
+      return localStorage.getItem(`meetings_name_${brandId}`) || localStorage.getItem("meetings_name") || "";
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function speakBroadcastNotice(action, destinations) {
+    const list = (destinations || []).filter(Boolean);
+    if (!list.length) return;
+    const es = state.brand === "bh";
+    const joined = list.length > 1
+      ? list.slice(0, -1).join(", ") + (es ? " y " : " and ") + list[list.length - 1]
+      : list[0];
+    const msg = action === "started"
+      ? (es ? `Atención: esta reunión ahora se está grabando o transmitiendo en ${joined}.` : `Attention: this meeting is now being recorded or streamed on ${joined}.`)
+      : (es ? `La grabación o transmisión en ${joined} ha finalizado.` : `Recording or streaming on ${joined} has stopped.`);
+    toast((action === "started" ? "🔊 " : "⏹️ ") + msg, 5500);
+    try {
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(msg);
+        u.lang = es ? "es-ES" : "en-US";
+        u.rate = 0.98;
+        const voices = window.speechSynthesis.getVoices() || [];
+        const match = voices.find((v) => v.lang && v.lang.toLowerCase().startsWith(es ? "es" : "en"));
+        if (match) u.voice = match;
+        window.speechSynthesis.speak(u);
+      }
+    } catch (_) {}
+  }
+
+  function shareInviteChannel(kind, title, code, passcode, brandId, whenStr = "") {
+    const text = buildFullInviteText(title, code, passcode, brandId, whenStr);
+    const joinUrl = `${window.location.origin}/?room=${encodeURIComponent(code)}&brand=${brandId}`;
+    if (kind === "email") {
+      const subj = encodeURIComponent(`${BRANDS[brandId]?.title || "Meetings"}: ${title}`);
+      window.open(`mailto:?subject=${subj}&body=${encodeURIComponent(text)}`, "_blank");
+    } else if (kind === "wa") {
+      window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, "_blank", "noopener");
+    } else if (kind === "tg") {
+      window.open(`https://t.me/share/url?url=${encodeURIComponent(joinUrl)}&text=${encodeURIComponent(text)}`, "_blank", "noopener");
+    }
+  }
+
   function promptHostLogin(afterAction = null) {
     state.pendingHostAction = afterAction;
     $("hostLoginErr").classList.add("hidden");
-    $("inpHostPassword").value = "";
+    let remembered = "";
+    try { remembered = localStorage.getItem("meetings_remember_pw") || ""; } catch (_) {}
+    $("inpHostPassword").value = remembered;
+    $("inpHostPassword").type = $("chkShowHostPw").checked ? "text" : "password";
+    $("chkRememberHostPw").checked = Boolean(remembered);
     openModal("modalHostLogin");
     setTimeout(() => $("inpHostPassword").focus(), 60);
   }
@@ -369,14 +508,46 @@
       $("hostLoginErr").classList.remove("hidden");
       return;
     }
+    try {
+      if ($("chkRememberHostPw").checked) localStorage.setItem("meetings_remember_pw", pw);
+      else localStorage.removeItem("meetings_remember_pw");
+    } catch (_) {}
     state.hostAuthed = true;
     updateHostAuthButton();
     closeModal("modalHostLogin");
     toast(state.brand === "bh" ? "✅ Sesión de anfitrión iniciada" : "✅ Signed in as Host");
     loadSchedules();
+    loadIntegrations();
     const fn = state.pendingHostAction;
     state.pendingHostAction = null;
     if (typeof fn === "function") fn();
+  }
+
+  async function changeHostPassword() {
+    const cur = $("inpCurHostPw").value;
+    const nw = $("inpNewHostPw").value.trim();
+    const msg = $("chgPwMsg");
+    if (nw.length < 8) {
+      msg.textContent = state.brand === "bh" ? "Mínimo 8 caracteres." : "Minimum 8 characters.";
+      return;
+    }
+    const r = await fetch("/api/auth/change-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ currentPassword: cur, newPassword: nw }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      msg.textContent = "⚠ " + (d.message || d.error || "Failed");
+      return;
+    }
+    $("inpCurHostPw").value = "";
+    $("inpNewHostPw").value = "";
+    try {
+      if (localStorage.getItem("meetings_remember_pw")) localStorage.setItem("meetings_remember_pw", nw);
+    } catch (_) {}
+    msg.textContent = state.brand === "bh" ? "✓ Contraseña actualizada" : "✓ Password updated";
+    setTimeout(() => (msg.textContent = ""), 4000);
   }
 
   async function hostLogout() {
@@ -638,7 +809,10 @@
         </div>
         <div class="sched-actions">
           <button class="btn btn-primary btn-xs" data-sch-start="${escapeHtml(s.id)}">${lang === "es" ? "Iniciar" : "Start"}</button>
-          <button class="btn btn-secondary btn-xs" data-sch-copy="${escapeHtml(s.id)}">${lang === "es" ? "Copiar Invitación" : "Copy Invite"}</button>
+          <button class="btn btn-secondary btn-xs" data-sch-copy="${escapeHtml(s.id)}">${lang === "es" ? "Copiar" : "Copy"}</button>
+          <button class="btn btn-ghost btn-xs" data-sch-email="${escapeHtml(s.id)}" title="Email">📧</button>
+          <button class="btn btn-ghost btn-xs" data-sch-wa="${escapeHtml(s.id)}" title="WhatsApp">💬</button>
+          <button class="btn btn-ghost btn-xs" data-sch-tg="${escapeHtml(s.id)}" title="Telegram">✈️</button>
           <a class="btn btn-ghost btn-xs" href="/api/schedules/${encodeURIComponent(s.id)}/ics">📅 .ics</a>
           <button class="btn btn-ghost btn-xs" data-sch-edit="${escapeHtml(s.id)}">✏️</button>
           <button class="btn btn-ghost btn-xs" data-sch-del="${escapeHtml(s.id)}">🗑️</button>
@@ -748,18 +922,63 @@
     } catch (_) {}
   }
 
+  function renderCustomSlotInputs(containerId, slots) {
+    const el = $(containerId);
+    if (!el) return;
+    const list = (slots && slots.length ? slots : [
+      { id: "custom_1", platform: "youtube", name: "", url: "", rtmp_url: "", stream_key_set: false, stream_key_masked: "" },
+      { id: "custom_2", platform: "facebook", name: "", url: "", rtmp_url: "", stream_key_set: false, stream_key_masked: "" },
+      { id: "custom_3", platform: "ivoox", name: "", url: "", rtmp_url: "", stream_key_set: false, stream_key_masked: "" },
+    ]).slice(0, 3);
+    el.innerHTML = list.map((s, idx) => `
+      <div class="custom-slot-card" data-cslot="${escapeHtml(s.id)}">
+        <div class="custom-slot-grid">
+          <select data-cfld="platform">
+            <option value="youtube"${s.platform === "youtube" ? " selected" : ""}>YouTube</option>
+            <option value="facebook"${s.platform === "facebook" ? " selected" : ""}>Facebook</option>
+            <option value="ivoox"${s.platform === "ivoox" ? " selected" : ""}>iVoox</option>
+            <option value="rtmp"${s.platform === "rtmp" ? " selected" : ""}>RTMP</option>
+          </select>
+          <input data-cfld="name" type="text" value="${escapeHtml(s.name || "")}" placeholder="Extra Site #${idx + 1} Name (e.g. Church Channel 2)" />
+        </div>
+        <input data-cfld="url" type="text" value="${escapeHtml(s.url || "")}" placeholder="Public Channel / Page URL (https://...)" />
+        <div class="field-2col">
+          <input data-cfld="rtmp_url" type="text" value="${escapeHtml(s.rtmp_url || "")}" placeholder="RTMP URL (optional for YT/FB)" />
+          <input data-cfld="stream_key" type="password" value="" placeholder="${s.stream_key_set ? `Saved (${s.stream_key_masked})` : "Stream Key"}" autocomplete="off" />
+        </div>
+      </div>`).join("");
+  }
+
+  function readCustomSlotInputs(containerId) {
+    const el = $(containerId);
+    if (!el) return [];
+    return [...el.querySelectorAll(".custom-slot-card")].map((card) => {
+      const get = (k) => card.querySelector(`[data-cfld="${k}"]`)?.value?.trim() || "";
+      const obj = { id: card.dataset.cslot, platform: get("platform"), name: get("name"), url: get("url"), rtmp_url: get("rtmp_url") };
+      const sk = get("stream_key");
+      if (sk) obj.stream_key = sk;
+      return obj;
+    });
+  }
+
   async function loadIntegrations() {
     try {
       const r = await fetch("/api/integrations");
+      if (!r.ok) return null;
       const d = await r.json();
+      state.integrationsCache = d;
       $("intYtUrl").value = d.youtube_rtmp_url || "rtmp://a.rtmp.youtube.com/live2";
       $("intYtKeyStatus").textContent = d.youtube_stream_key_set ? `(${d.youtube_stream_key_masked})` : "(not set)";
+      $("intBhYtStatus").textContent = d.bh_youtube_stream_key_set ? `(${d.bh_youtube_stream_key_masked})` : "(not set — uses fallback YT key if set)";
+      $("intPistYtStatus").textContent = d.pistolero_youtube_stream_key_set ? `(${d.pistolero_youtube_stream_key_masked})` : "(not set)";
+      $("intAbFbStatus").textContent = d.ab_facebook_stream_key_set ? `(${d.ab_facebook_stream_key_masked})` : "(not set — uses fallback FB key if set)";
+      $("intEanFbStatus").textContent = d.ean_facebook_stream_key_set ? `(${d.ean_facebook_stream_key_masked})` : "(not set)";
       $("intYtOauth").value = d.youtube_oauth_token_path || "";
       $("intYtPrivacy").value = d.youtube_privacy || "unlisted";
       $("intYtAuto").checked = Boolean(d.youtube_auto_upload);
       $("intFbUrl").value = d.facebook_rtmp_url || "rtmps://live-api-s.facebook.com:443/rtmp/";
       $("intFbKeyStatus").textContent = d.facebook_stream_key_set ? `(${d.facebook_stream_key_masked})` : "(not set)";
-      $("intFbPageId").value = d.facebook_page_id || "";
+      $("intFbPageId").value = d.facebook_page_id || "1048749331646945";
       $("intFbTokStatus").textContent = d.facebook_access_token_set ? "(configured)" : "(not set)";
       $("intFbAuto").checked = Boolean(d.facebook_auto_upload);
       $("intIvooxTitle").value = d.ivoox_podcast_title || "";
@@ -767,11 +986,18 @@
       $("intIvooxDesc").value = d.ivoox_podcast_description || "";
       $("intIvooxAuto").checked = d.ivoox_auto_feed === true;
       $("intCustomUrl").value = d.custom_rtmp_url || "";
-    } catch (_) {}
+      renderCustomSlotInputs("customDestEditor", d.custom_destinations);
+      renderCustomSlotInputs("liveExtraSlots", d.custom_destinations);
+      return d;
+    } catch (_) {
+      return null;
+    }
   }
 
-  async function saveIntegrations() {
-    const payload = {
+  async function saveIntegrations(fromModalSlots = false) {
+    const payload = fromModalSlots ? {
+      custom_destinations: readCustomSlotInputs("liveExtraSlots"),
+    } : {
       youtube_rtmp_url: $("intYtUrl").value.trim(),
       youtube_oauth_token_path: $("intYtOauth").value.trim(),
       youtube_privacy: $("intYtPrivacy").value,
@@ -784,21 +1010,33 @@
       ivoox_podcast_description: $("intIvooxDesc").value.trim(),
       ivoox_auto_feed: $("intIvooxAuto").checked,
       custom_rtmp_url: $("intCustomUrl").value.trim(),
+      custom_destinations: readCustomSlotInputs("customDestEditor"),
     };
-    if ($("intYtKey").value.trim()) payload.youtube_stream_key = $("intYtKey").value.trim();
-    if ($("intFbKey").value.trim()) payload.facebook_stream_key = $("intFbKey").value.trim();
-    if ($("intFbToken").value.trim()) payload.facebook_access_token = $("intFbToken").value.trim();
-    if ($("intCustomKey").value.trim()) payload.custom_rtmp_key = $("intCustomKey").value.trim();
+    if (!fromModalSlots) {
+      if ($("intYtKey").value.trim()) payload.youtube_stream_key = $("intYtKey").value.trim();
+      if ($("intBhYtKey").value.trim()) payload.bh_youtube_stream_key = $("intBhYtKey").value.trim();
+      if ($("intPistYtKey").value.trim()) payload.pistolero_youtube_stream_key = $("intPistYtKey").value.trim();
+      if ($("intFbKey").value.trim()) payload.facebook_stream_key = $("intFbKey").value.trim();
+      if ($("intAbFbKey").value.trim()) payload.ab_facebook_stream_key = $("intAbFbKey").value.trim();
+      if ($("intEanFbKey").value.trim()) payload.ean_facebook_stream_key = $("intEanFbKey").value.trim();
+      if ($("intFbToken").value.trim()) payload.facebook_access_token = $("intFbToken").value.trim();
+      if ($("intCustomKey").value.trim()) payload.custom_rtmp_key = $("intCustomKey").value.trim();
+    }
 
     const r = await fetch("/api/integrations", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
     });
-    if (r.status === 401) { promptHostLogin(() => saveIntegrations()); return; }
+    if (r.status === 401) { promptHostLogin(() => saveIntegrations(fromModalSlots)); return; }
     if (r.ok) {
-      $("intYtKey").value = ""; $("intFbKey").value = ""; $("intFbToken").value = ""; $("intCustomKey").value = "";
-      $("intSaveMsg").textContent = "✓ Saved";
-      setTimeout(() => ($("intSaveMsg").textContent = ""), 3000);
-      loadIntegrations();
+      if (!fromModalSlots) {
+        for (const id of ["intYtKey", "intBhYtKey", "intPistYtKey", "intFbKey", "intAbFbKey", "intEanFbKey", "intFbToken", "intCustomKey"]) $(id).value = "";
+        $("intSaveMsg").textContent = "✓ Saved";
+        setTimeout(() => ($("intSaveMsg").textContent = ""), 3000);
+      } else {
+        toast(state.brand === "bh" ? "✓ Sitios extra guardados" : "✓ Extra sites saved");
+      }
+      await loadIntegrations();
+      if (!$("modalLive").classList.contains("hidden")) renderLiveModalDestinations();
     }
   }
 
@@ -811,7 +1049,7 @@
   async function startNewOrJoin(isCreate, overrideCfg = null) {
     $("lobbyError").classList.add("hidden");
     const name = ($("inpName").value || "").trim() || (state.brand === "bh" ? "Anfitrión" : "Host");
-    try { localStorage.setItem("meetings_name", name); } catch (_) {}
+    saveDisplayName(name);
 
     let code = parseRoomCode(overrideCfg?.code ?? $("inpRoomCode").value);
     const title = (overrideCfg?.title ?? $("inpTitle").value).trim() || BRANDS[state.brand].defaultRoomTitle;
@@ -914,17 +1152,29 @@
         state.room = msg.room;
         state.isHost = Boolean(msg.isHost);
         state.isCoHost = Boolean(msg.isCoHost);
+        state.canPresent = Boolean(msg.canPresent || msg.isHost || msg.isCoHost);
         state.hostToken = msg.hostToken || null;
+        state.presenterToken = msg.presenterToken || null;
+        state.slides = Array.isArray(msg.slides) ? msg.slides : [];
+        state.activeSlide = msg.activeSlide || null;
+        state.textOverlay = msg.textOverlay || null;
+        state.audioState = msg.audioState || null;
         if (msg.muteOnEntry && !state.muted) toggleMic(true);
         if (msg.room?.brand && BRANDS[msg.room.brand]) applyBrand(msg.room.brand, false);
         enterCallScreen(msg.peers || [], msg.chat || [], msg.whiteboard || null);
+        // Announce aloud if joining a meeting that is already recording or streaming live
+        const alreadyActive = [...(msg.room?.liveTargets || []), ...(msg.room?.recordingDestinations || [])];
+        if (alreadyActive.length) setTimeout(() => speakBroadcastNotice("started", alreadyActive), 500);
         if (state.autoRecordNext && isModerator()) {
           state.autoRecordNext = false;
-          setTimeout(() => startRecording(), 800);
+          const bhDefaults = state.brand === "bh"
+            ? ["Bautistas Históricos — iVoox", "Disco local"]
+            : ["Local Disk"];
+          setTimeout(() => startRecording({ publishIvoox: state.brand === "bh", destLabels: bhDefaults }), 800);
         }
         if (state.openLiveAfterJoin && state.isHost) {
           state.openLiveAfterJoin = false;
-          setTimeout(() => openModal("modalLive"), 400);
+          setTimeout(() => openLiveDestinationsModal(), 400);
         }
         break;
 
@@ -951,9 +1201,13 @@
         if (msg.peer.peerId === state.myPeerId) {
           state.isHost = Boolean(msg.peer.isHost);
           state.isCoHost = Boolean(msg.peer.isCoHost);
+          state.handRaised = Boolean(msg.peer.handRaised);
           $("callMyNameLabel").textContent = msg.peer.name;
           $("inpName").value = msg.peer.name;
+          // Persist renamed display name so Host & Co-Host never have to retype it next meeting
+          saveDisplayName(msg.peer.name);
           updateHostUI();
+          updateCallLabels();
         }
         updateTileMeta(msg.peer);
         renderParticipants();
@@ -1047,6 +1301,18 @@
         toast(state.brand === "bh" ? `Silenciado por ${msg.by}` : `Muted by ${msg.by}`);
         break;
 
+      case "force_unmute":
+        if (state.rawStream && state.rawStream.getAudioTracks().length) {
+          if (state.muted) toggleMic(false);
+          toast(state.brand === "bh" ? `🎙️ Micrófono activado por ${msg.by}` : `🎙️ Microphone unmuted by ${msg.by}`);
+        } else {
+          $("askUnmuteText").textContent = state.brand === "bh"
+            ? `${msg.by} activó tu micrófono.`
+            : `${msg.by} is unmuting your microphone.`;
+          openModal("modalAskUnmute");
+        }
+        break;
+
       case "ask_unmute":
         $("askUnmuteText").textContent = state.brand === "bh"
           ? `${msg.by} te pide activar tu micrófono.`
@@ -1059,10 +1325,57 @@
         toast(state.brand === "bh" ? `Cámara apagada por ${msg.by}` : `Camera stopped by ${msg.by}`);
         break;
 
+      case "force_start_video":
+        if (!state.rawStream || !state.rawStream.getVideoTracks().length) {
+          await initPreviewMedia();
+        }
+        if (state.videoOff) await toggleCamera(false);
+        toast(state.brand === "bh" ? `📷 Cámara activada por ${msg.by}` : `📷 Camera started by ${msg.by}`);
+        break;
+
+      case "broadcast_notice":
+        speakBroadcastNotice(msg.action, msg.destinations || []);
+        break;
+
+      case "presenter_role":
+        state.canPresent = Boolean(msg.canPresent || isModerator());
+        if (msg.presenterToken) state.presenterToken = msg.presenterToken;
+        if (Array.isArray(msg.slides)) state.slides = msg.slides;
+        updateHostUI();
+        renderSlideDeck();
+        toast(state.brand === "bh"
+          ? (state.canPresent ? "🎞️ Ahora tienes permiso para presentar texto/sonido/diapositivas." : "Permiso de presentación retirado.")
+          : (state.canPresent ? "🎞️ You are now an Authorized Presenter (slides/text/sound)." : "Presenter permission removed."));
+        break;
+
+      case "deck_updated":
+        state.slides = Array.isArray(msg.slides) ? msg.slides : [];
+        renderSlideDeck();
+        break;
+
+      case "present_slide":
+        state.activeSlide = msg.slide || null;
+        renderActiveSlide();
+        refreshStageLayout();
+        break;
+
+      case "stage_overlay":
+        state.textOverlay = msg.overlay || null;
+        renderStageOverlay();
+        break;
+
+      case "stage_audio":
+        state.audioState = msg.audio || null;
+        applyStageAudio(state.audioState);
+        break;
+
       case "role_changed":
         state.isHost = Boolean(msg.isHost);
         state.isCoHost = Boolean(msg.isCoHost);
+        if (msg.canPresent !== undefined) state.canPresent = Boolean(msg.canPresent || isModerator());
         if (msg.hostToken) state.hostToken = msg.hostToken;
+        if (msg.presenterToken) state.presenterToken = msg.presenterToken;
+        if (Array.isArray(msg.slides)) { state.slides = msg.slides; renderSlideDeck(); }
         updateHostUI();
         updateWbUI();
         renderParticipants();
@@ -1121,6 +1434,10 @@
     updateRoomBadges();
     updateHostUI();
     updateWbUI();
+    renderSlideDeck();
+    renderActiveSlide();
+    renderStageOverlay();
+    if (state.audioState) applyStageAudio(state.audioState);
     updateCallLabels();
     renderParticipants();
     updateChatBadges();
@@ -1327,12 +1644,13 @@
     }
 
     const wbOpen = window.WhiteboardEngine.isOpen();
+    const hasSlide = Boolean(state.activeSlide);
     const globalSpot = state.room?.spotlightId && state.peers.has(state.room.spotlightId) ? state.room.spotlightId : null;
     const hasScreen = Boolean(activeSharerId && activeScrStream);
-    const isSpeaker = !hasScreen && !wbOpen && (state.viewMode === "speaker" || Boolean(globalSpot)) && allTiles.length > 0;
-    const useTopStrip = hasScreen || wbOpen || isSpeaker;
+    const isSpeaker = !hasScreen && !wbOpen && !hasSlide && (state.viewMode === "speaker" || Boolean(globalSpot)) && allTiles.length > 0;
+    const useTopStrip = hasScreen || wbOpen || hasSlide || isSpeaker;
 
-    $("btnViewGallery").classList.toggle("active", !isSpeaker && !hasScreen && !wbOpen);
+    $("btnViewGallery").classList.toggle("active", !isSpeaker && !hasScreen && !wbOpen && !hasSlide);
     $("btnViewSpeaker").classList.toggle("active", isSpeaker);
     wrap.classList.toggle("top-strip-mode", useTopStrip);
     wrap.classList.toggle("gallery-mode", !useTopStrip);
@@ -1343,6 +1661,7 @@
 
     scrStage.classList.toggle("hidden", !hasScreen);
     wbStage.classList.toggle("hidden", !wbOpen || hasScreen);
+    $("slideDeckStage").classList.toggle("hidden", !hasSlide || hasScreen || wbOpen);
     spot.classList.toggle("hidden", !isSpeaker);
 
     if (hasScreen) {
@@ -1357,9 +1676,9 @@
       // Put ALL presenter & participant webcams in the centered TOP scrolling strip!
       allTiles.forEach((t) => grid.appendChild(t));
       if (window.WhiteboardEngine.isOverlayActive()) requestAnimationFrame(() => window.WhiteboardEngine.resize());
-    } else if (wbOpen) {
+    } else if (wbOpen || hasSlide) {
       allTiles.forEach((t) => grid.appendChild(t));
-      requestAnimationFrame(() => window.WhiteboardEngine.resize());
+      if (wbOpen) requestAnimationFrame(() => window.WhiteboardEngine.resize());
     } else if (isSpeaker) {
       const targetId = globalSpot || (state.spotlightId && state.peers.has(state.spotlightId)
         ? state.spotlightId
@@ -1407,8 +1726,9 @@
           ${!isMe ? `<button class="btn btn-ghost btn-xs" data-p-dm="${escapeHtml(p.peerId)}" title="${es ? "Mensaje privado" : "Direct Message"}">💬</button>` : ""}
           ${mod ? `<button class="btn btn-ghost btn-xs" data-p-spot="${escapeHtml(p.peerId)}" title="${isSpot ? (es ? "Quitar destacado" : "Remove Spotlight") : (es ? "Destacar para todos" : "Spotlight for Everyone")}">${isSpot ? "📌✓" : "📌"}</button>` : ""}
           ${canRename ? `<button class="btn btn-ghost btn-xs" data-p-rename="${escapeHtml(p.peerId)}" title="${es ? "Renombrar" : "Rename"}">✏️</button>` : ""}
-          ${mod && !isMe ? `<button class="btn btn-ghost btn-xs" data-p-mute="${escapeHtml(p.peerId)}" title="${p.muted ? (es ? "Pedir activar mic" : "Ask to Unmute") : (es ? "Silenciar" : "Mute")}">${p.muted ? "🎙️?" : "🔇"}</button>` : ""}
-          ${mod && !isMe && !p.isHost ? `<button class="btn btn-ghost btn-xs" data-p-stopvid="${escapeHtml(p.peerId)}" title="${es ? "Apagar cámara" : "Stop Video"}">📷✕</button>` : ""}
+          ${mod && !isMe ? `<button class="btn btn-ghost btn-xs" data-p-mute="${escapeHtml(p.peerId)}" title="${p.muted ? (es ? "Activar micrófono" : "Unmute") : (es ? "Silenciar" : "Mute")}">${p.muted ? "🎙️✓" : "🔇"}</button>` : ""}
+          ${mod && !isMe ? `<button class="btn btn-ghost btn-xs" data-p-vid="${escapeHtml(p.peerId)}" title="${p.videoOff ? (es ? "Activar cámara" : "Start Video") : (es ? "Apagar cámara" : "Stop Video")}">${p.videoOff ? "📷✓" : "📷✕"}</button>` : ""}
+          ${mod && !isMe && !p.isHost && !p.isCoHost ? `<button class="btn btn-ghost btn-xs" data-p-pres="${escapeHtml(p.peerId)}" data-cur-pres="${p.canPresent ? "1" : "0"}" title="${p.canPresent ? (es ? "Quitar permiso de presentador" : "Revoke Presenter") : (es ? "Autorizar para presentar slides/sonido" : "Allow Slides/Sound")}">${p.canPresent ? "🎞️✓" : "🎞️"}</button>` : ""}
           ${mod && p.handRaised ? `<button class="btn btn-ghost btn-xs" data-p-lower="${escapeHtml(p.peerId)}" title="${es ? "Bajar mano" : "Lower Hand"}">✋↓</button>` : ""}
           ${state.isHost && !isMe ? `<button class="btn btn-ghost btn-xs" data-p-cohost="${escapeHtml(p.peerId)}" data-cur-cohost="${p.isCoHost ? "1" : "0"}" title="${p.isCoHost ? (es ? "Quitar Coanfitrión" : "Remove Co-Host") : (es ? "Hacer Coanfitrión" : "Make Co-Host")}">${p.isCoHost ? "☆✕" : "☆+"}</button>` : ""}
           ${state.isHost && !isMe ? `<button class="btn btn-ghost btn-xs" data-p-makehost="${escapeHtml(p.peerId)}" title="${es ? "Transferir Anfitrión" : "Make Host"}">👑</button>` : ""}
@@ -1455,7 +1775,12 @@
     const senderHtml = replyPeer
       ? `<button type="button" class="chat-sender-btn" data-p-dm="${escapeHtml(replyPeer)}" title="Click to DM">${escapeHtml(m.name)}${dmTag}</button>`
       : `<strong>${escapeHtml(m.name)}${dmTag}</strong>`;
-    el.innerHTML = `<div class="chat-msg-head">${senderHtml}<span>${t}</span></div><div>${escapeHtml(m.text)}</div>`;
+    let mediaHtml = "";
+    if (m.media && m.media.dataUrl) {
+      if (m.media.kind === "audio") mediaHtml = `<audio controls src="${escapeHtml(m.media.dataUrl)}"></audio>`;
+      else if (m.media.kind === "video") mediaHtml = `<video controls playsinline src="${escapeHtml(m.media.dataUrl)}"></video>`;
+    }
+    el.innerHTML = `<div class="chat-msg-head">${senderHtml}<span>${t}</span></div>${m.text ? `<div>${escapeHtml(m.text)}</div>` : ""}${mediaHtml}`;
     $("chatMessages").appendChild(el);
     $("chatMessages").scrollTop = $("chatMessages").scrollHeight;
   }
@@ -1531,8 +1856,10 @@
 
   function updateHostUI() {
     const mod = isModerator();
+    const canPres = Boolean(mod || state.canPresent);
     document.querySelectorAll(".host-only").forEach((el) => el.classList.toggle("hidden", !state.isHost));
     document.querySelectorAll(".mod-only").forEach((el) => el.classList.toggle("hidden", !mod));
+    document.querySelectorAll(".presenter-only").forEach((el) => el.classList.toggle("hidden", !canPres));
     $("btnReclaimHost").classList.toggle("hidden", !(state.hostAuthed && !state.isHost));
   }
 
@@ -1560,8 +1887,12 @@
     $("badgeRec").classList.toggle("hidden", !state.recActive);
 
     $("btnLive").classList.toggle("recording", state.liveActive);
-    $("btnStopLiveStream").classList.toggle("hidden", !state.liveActive);
-    $("btnStartLiveStream").classList.toggle("hidden", state.liveActive);
+    $("btnStopLiveStream").classList.toggle("hidden", !(state.liveActive || state.recActive));
+    $("btnStartLiveStream").classList.toggle("hidden", state.liveActive && state.recActive);
+    if ($("btnHandBar")) {
+      $("btnHandBar").classList.toggle("hand-up", state.handRaised);
+      $("lblHandBar").textContent = state.handRaised ? tr("z_hand_down") : tr("z_hand");
+    }
   }
 
   // ==================== IN-CALL CONTROLS ====================
@@ -1729,6 +2060,7 @@
       };
       mix(state.localStream);
       for (const rs of state.streams.values()) mix(rs);
+      if (window.HymnSynth && window.HymnSynth.getStream()) mix(window.HymnSynth.getStream());
       // Add subtle silent oscillator so audio track is always alive for ffmpeg AAC/MP3
       const osc = actx.createOscillator();
       const gain = actx.createGain();
@@ -1743,11 +2075,14 @@
 
   // ==================== START / PAUSE / STOP RECORDING -> SERVER MP4 + MP3 (IVOOX / YT / FB) ====================
 
-  function startRecording() {
+  function startRecording(opts = {}) {
     if (state.recActive) return;
     state.recActive = true;
     state.recPaused = false;
     state.recChunks = [];
+    state.recPublishIvoox = Boolean(opts.publishIvoox);
+    const defaultLbl = state.brand === "bh" ? "Disco local" : "Local Disk";
+    state.recDestLabels = (opts.destLabels && opts.destLabels.length) ? opts.destLabels.slice() : [defaultLbl];
     const stream = buildCompositeBroadcastStream();
     const mime = MediaRecorder.isTypeSupported("video/webm;codecs=vp8,opus") ? "video/webm;codecs=vp8,opus" : "video/webm";
     const mr = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 1_800_000 });
@@ -1756,7 +2091,7 @@
     mr.onstop = async () => {
       const blob = new Blob(state.recChunks, { type: "video/webm" });
       state.recChunks = [];
-      if (blob.size > 1000) await uploadRecordingBlob(blob);
+      if (blob.size > 1000) await uploadRecordingBlob(blob, state.recPublishIvoox);
     };
     mr.start(1000);
     state.recStartTs = Date.now();
@@ -1765,7 +2100,7 @@
       if (!state.recPaused) $("recTimer").textContent = fmtDuration(Math.floor((Date.now() - state.recStartTs) / 1000));
     }, 1000);
     updateCallLabels();
-    toast(state.brand === "bh" ? "⏺️ Grabación iniciada (MP4 + MP3 iVoox al detener)" : "⏺️ Recording started (MP4 + iVoox MP3 on stop)");
+    sendWs({ type: "rec_status", active: true, destinations: state.recDestLabels });
   }
 
   function pauseResumeRecording() {
@@ -1781,21 +2116,23 @@
     state.recPaused = false;
     clearInterval(state.recTimerId);
     if (state.recorder && state.recorder.state !== "inactive") state.recorder.stop();
+    sendWs({ type: "rec_status", active: false, destinations: state.recDestLabels });
+    state.recDestLabels = [];
     updateCallLabels();
   }
 
-  async function uploadRecordingBlob(blob) {
-    toast(state.brand === "bh" ? "Guardando y convirtiendo a MP4 + MP3 (iVoox)…" : "Saving & converting to MP4 + iVoox MP3…", 5000);
+  async function uploadRecordingBlob(blob, publishIvoox = false) {
+    toast(state.brand === "bh" ? "Guardando y convirtiendo a MP4 + MP3…" : "Saving & converting to MP4 + MP3…", 5000);
     const fd = new FormData();
     fd.append("title", state.room ? state.room.title : BRANDS[state.brand].defaultRoomTitle);
     fd.append("roomCode", state.room ? state.room.code : "meeting");
     fd.append("brand", state.brand);
+    if (publishIvoox) fd.append("publishIvoox", "1");
     fd.append("file", blob, "recording.webm");
     try {
       const r = await fetch("/api/recordings", { method: "POST", body: fd });
-      if (r.ok) toast(state.brand === "bh" ? "✅ Grabación guardada en pestaña Grabaciones (MP4 + MP3 iVoox)." : "✅ Saved in Recordings tab (MP4 + iVoox MP3).", 4500);
+      if (r.ok) toast(state.brand === "bh" ? "✅ Grabación guardada en pestaña Grabaciones (MP4 + MP3)." : "✅ Saved in Recordings tab (MP4 + MP3).", 4500);
     } catch (_) {
-      // Fallback local download
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
       a.download = `recording-${Date.now()}.webm`;
@@ -1803,32 +2140,104 @@
     }
   }
 
-  // ==================== GO LIVE (YOUTUBE LIVE / FACEBOOK LIVE / CUSTOM RTMP) ====================
+  // ==================== GO LIVE & RECORDING DESTINATIONS (BH / ALERTNESS + 3 CUSTOM SITES) ====================
+
+  const FALLBACK_PRESETS = [
+    { id: "local_disk", kind: "local", name_es: "Guardar en disco local (Grabación MP4 + MP3)", name_en: "Save to Local Disk (MP4 + MP3 Recording)", url: "", default_brands: ["bh"], key_set: true },
+    { id: "bh_youtube", kind: "youtube", name_es: "Bautistas Históricos — YouTube", name_en: "Bautistas Históricos — YouTube", url: "https://www.youtube.com/@bautistashistoricos2692", default_brands: ["bh"] },
+    { id: "bh_ivoox", kind: "ivoox", name_es: "Bautistas Históricos — iVoox (ministerio.php)", name_en: "Bautistas Históricos — iVoox (ministerio.php)", url: "https://www.ivoox.com/podcast-bautistas-historicos_sq_f1809080_1.html", default_brands: ["bh"], key_set: true },
+    { id: "ab_facebook", kind: "facebook", name_es: "Alertness Books — Facebook", name_en: "Alertness Books — Facebook", url: "https://www.facebook.com/profile.php?id=61588611983402", default_brands: ["alertness"] },
+    { id: "ean_facebook", kind: "facebook", name_es: "EscapeAmericaNow — Facebook", name_en: "EscapeAmericaNow — Facebook", url: "https://www.facebook.com/Escapeamerica2", default_brands: [] },
+    { id: "pistolero_youtube", kind: "youtube", name_es: "El Mundo del Pistolero de Reñaca — YouTube", name_en: "El Mundo del Pistolero de Reñaca — YouTube", url: "https://www.youtube.com/@DrJohnCobin", default_brands: [] },
+  ];
+
+  async function openLiveDestinationsModal() {
+    const cfg = await loadIntegrations();
+    const presets = (cfg && cfg.presets && cfg.presets.length) ? cfg.presets : FALLBACK_PRESETS;
+    const customs = (cfg && cfg.custom_destinations) ? cfg.custom_destinations : [];
+    const es = state.brand === "bh";
+    const rows = [];
+
+    for (const p of presets) {
+      const checked = (p.default_brands || []).includes(state.brand);
+      const icon = p.kind === "local" ? "💾" : p.kind === "youtube" ? "📺" : p.kind === "ivoox" ? "🎙️" : "📘";
+      const lbl = es ? p.name_es : p.name_en;
+      const needKey = (p.kind === "youtube" || p.kind === "facebook");
+      const keyNote = needKey ? (p.key_set ? (es ? "🔑 Clave guardada" : "🔑 Saved key") : (es ? "Sin clave guardada" : "No saved key")) : "";
+      rows.push(`<div class="live-dest-row">
+        <div class="live-dest-top">
+          <label class="check-row"><input type="checkbox" class="live-dest-chk" data-dest-id="${escapeHtml(p.id)}" data-dest-kind="${escapeHtml(p.kind)}" data-dest-label="${escapeHtml(lbl)}"${checked ? " checked" : ""} /> <strong>${icon} ${escapeHtml(lbl)}</strong></label>
+          <span style="display:flex;gap:8px;align-items:center;">
+            ${keyNote ? `<small class="muted">${keyNote}</small>` : ""}
+            ${p.url ? `<a class="live-dest-link" href="${escapeHtml(p.url)}" target="_blank" rel="noopener">${es ? "Abrir canal ↗" : "Open channel ↗"}</a>` : ""}
+          </span>
+        </div>
+        ${needKey ? `<input type="password" class="live-dest-key" data-dest-key="${escapeHtml(p.id)}" placeholder="${es ? "Clave de transmisión opcional (usa la guardada si está vacía)" : "Optional override stream key (uses saved key if blank)"}" autocomplete="off" />` : ""}
+      </div>`);
+    }
+
+    for (const c of customs) {
+      if (!c.name && !c.url && !c.stream_key_set) continue;
+      const icon = c.platform === "youtube" ? "📺" : c.platform === "facebook" ? "📘" : c.platform === "ivoox" ? "🎙️" : "📡";
+      const lbl = c.name || c.id;
+      const needKey = (c.platform !== "ivoox");
+      rows.push(`<div class="live-dest-row">
+        <div class="live-dest-top">
+          <label class="check-row"><input type="checkbox" class="live-dest-chk" data-dest-id="${escapeHtml(c.id)}" data-dest-kind="${escapeHtml(c.platform)}" data-dest-label="${escapeHtml(lbl)}" /> <strong>${icon} ${escapeHtml(lbl)}</strong></label>
+          <span style="display:flex;gap:8px;align-items:center;">
+            ${needKey ? `<small class="muted">${c.stream_key_set ? "🔑 " + escapeHtml(c.stream_key_masked) : "No key"}</small>` : ""}
+            ${c.url ? `<a class="live-dest-link" href="${escapeHtml(c.url)}" target="_blank" rel="noopener">↗</a>` : ""}
+          </span>
+        </div>
+        ${needKey ? `<input type="password" class="live-dest-key" data-dest-key="${escapeHtml(c.id)}" placeholder="Optional override stream key" autocomplete="off" />` : ""}
+      </div>`);
+    }
+
+    $("liveDestList").innerHTML = rows.join("");
+    renderCustomSlotInputs("liveExtraSlots", customs);
+    $("liveModalStatus").textContent = "";
+    updateCallLabels();
+    openModal("modalLive");
+  }
 
   function startLiveBroadcast() {
     if (!state.isHost || !state.room) return;
-    const yt = $("liveChkYt").checked;
-    const fb = $("liveChkFb").checked;
-    const custom = $("liveChkCustom").checked;
-    if (!yt && !fb && !custom) {
-      $("liveModalStatus").textContent = "Select at least one destination.";
+    const chks = [...document.querySelectorAll("#liveDestList .live-dest-chk:checked")];
+    if (!chks.length) {
+      $("liveModalStatus").textContent = state.brand === "bh" ? "Marca al menos un destino." : "Select at least one destination.";
       return;
     }
+    const wantLocal = chks.some((c) => c.dataset.destKind === "local");
+    const wantIvoox = chks.some((c) => c.dataset.destKind === "ivoox");
+    const rtmpChks = chks.filter((c) => ["youtube", "facebook", "rtmp"].includes(c.dataset.destKind));
+    const recLabels = chks.filter((c) => c.dataset.destKind === "local" || c.dataset.destKind === "ivoox").map((c) => c.dataset.destLabel);
+
+    if (wantLocal || wantIvoox) {
+      startRecording({ publishIvoox: wantIvoox, destLabels: recLabels });
+    }
+    if (!rtmpChks.length) {
+      closeModal("modalLive");
+      return;
+    }
+
+    const destinations = rtmpChks.map((c) => c.dataset.destId);
+    const overrideKeys = {};
+    for (const id of destinations) {
+      const inp = document.querySelector(`#liveDestList .live-dest-key[data-dest-key="${id}"]`);
+      if (inp && inp.value.trim()) overrideKeys[id] = inp.value.trim();
+    }
+
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     const lws = new WebSocket(`${proto}//${location.host}/ws/stream`);
     state.liveWs = lws;
-    $("liveModalStatus").textContent = "Connecting to ffmpeg RTMP bridge…";
+    $("liveModalStatus").textContent = state.brand === "bh" ? "Conectando transmisión RTMP…" : "Connecting to ffmpeg RTMP bridge…";
 
     lws.onopen = () => {
       lws.send(JSON.stringify({
         room: state.room.code,
         hostToken: state.hostToken,
-        youtube: yt,
-        youtubeKey: $("liveKeyYt").value.trim(),
-        facebook: fb,
-        facebookKey: $("liveKeyFb").value.trim(),
-        custom,
-        customUrl: $("liveUrlCustom").value.trim(),
+        destinations,
+        overrideKeys,
       }));
     };
 
@@ -1850,7 +2259,7 @@
         closeModal("modalLive");
         toast(`🔴 LIVE: ${(m.targets || []).join(" + ")}`, 4500);
       } else if (m.type === "stream_error") {
-        $("liveModalStatus").textContent = "⚠ " + (m.message || "Stream failed");
+        $("liveModalStatus").textContent = "⚠ " + (m.message || "Stream failed") + (wantLocal || wantIvoox ? (state.brand === "bh" ? " (La grabación local/iVoox sí sigue activa)." : " (Local/iVoox recording is running).") : "");
         stopLiveBroadcast();
       }
     };
@@ -1873,6 +2282,254 @@
     updateCallLabels();
   }
 
+  // ==================== PRESENTER DECK (SLIDES / HYMNAL / TEXT OVERLAY / ORGAN-PIANO AUDIO) ====================
+
+  function openPresentModal() {
+    const sel = $("selHymnTune");
+    if (sel && !sel.options.length && window.HymnSynth) {
+      const es = state.brand === "bh";
+      sel.innerHTML = Object.entries(window.HymnSynth.TUNES).map(([id, t]) =>
+        `<option value="${escapeHtml(id)}">${escapeHtml(es ? t.name_es : t.name_en)} (${t.bpm} BPM)</option>`
+      ).join("");
+    }
+    renderSlideDeck();
+    openModal("modalPresent");
+  }
+
+  function renderSlideDeck() {
+    const grid = $("slideDeckGrid");
+    const audList = $("roomAudioList");
+    if (!grid) return;
+    const imgs = state.slides.filter((s) => s.kind === "image");
+    const auds = state.slides.filter((s) => s.kind === "audio");
+    grid.innerHTML = imgs.length ? imgs.map((s) => `
+      <button type="button" class="slide-thumb-btn" data-show-slide="${escapeHtml(s.id)}">
+        <img src="${escapeHtml(s.url)}" alt="${escapeHtml(s.title)}" />
+        <span>${escapeHtml(s.title)}</span>
+      </button>`).join("") : `<div class="muted">${state.brand === "bh" ? "Sube PDFs, páginas del himnario o láminas de griego/hebreo aquí." : "Upload PDFs, hymnal pages, or Greek/Hebrew slides here."}</div>`;
+    if (audList) {
+      audList.innerHTML = auds.length ? auds.map((a) => `
+        <div class="rec-item">
+          <div class="rec-meta"><strong>🎵 ${escapeHtml(a.title)}</strong></div>
+          <div class="rec-actions">
+            <button type="button" class="btn btn-primary btn-xs" data-play-room-audio="${escapeHtml(a.id)}">▶ Play</button>
+          </div>
+        </div>`).join("") : "";
+    }
+  }
+
+  function renderActiveSlide() {
+    const s = state.activeSlide;
+    const imgEl = $("activeSlideImg");
+    const txtEl = $("activeSlideText");
+    if (!s) {
+      imgEl.classList.add("hidden");
+      txtEl.classList.add("hidden");
+      return;
+    }
+    if (s.kind === "image") {
+      imgEl.src = s.url;
+      imgEl.classList.remove("hidden");
+      txtEl.classList.add("hidden");
+    } else {
+      $("activeSlideTitle").textContent = s.title || "";
+      $("activeSlideBody").textContent = s.body || "";
+      $("activeSlideFooter").textContent = s.footer || "";
+      $("activeSlideFooter").classList.toggle("hidden", !s.footer);
+      txtEl.classList.remove("hidden");
+      imgEl.classList.add("hidden");
+    }
+    const imgs = state.slides.filter((x) => x.kind === "image");
+    const idx = imgs.findIndex((x) => x.id === s.id);
+    $("slideCounterLbl").textContent = idx >= 0 ? `${idx + 1} / ${imgs.length} — ${s.title}` : (s.title || "");
+  }
+
+  function stepSlide(delta) {
+    const imgs = state.slides.filter((x) => x.kind === "image");
+    if (!imgs.length) return;
+    const cur = state.activeSlide ? imgs.findIndex((x) => x.id === state.activeSlide.id) : -1;
+    const nxt = (cur + delta + imgs.length) % imgs.length;
+    sendWs({ type: "present_slide", slide: imgs[nxt] });
+  }
+
+  function renderStageOverlay() {
+    const ov = state.textOverlay;
+    const box = $("stageTextOverlay");
+    if (!ov || ov.mode === "off") {
+      box.classList.add("hidden");
+      return;
+    }
+    box.className = "stage-text-overlay " + (ov.mode === "fullscreen" ? "fullscreen" : "lower_third");
+    $("stageOverlayTitle").textContent = ov.title || "";
+    $("stageOverlayBody").textContent = ov.body || "";
+    $("stageOverlayBody").classList.toggle("hidden", !ov.body);
+  }
+
+  function applyStageAudio(a) {
+    const bar = $("stageAudioBar");
+    const el = $("stageAudioEl");
+    if (window.HymnSynth) window.HymnSynth.stop();
+    if (el) { el.pause(); el.removeAttribute("src"); }
+    if (!a || a.action !== "play") {
+      bar.classList.add("hidden");
+      return;
+    }
+    bar.classList.remove("hidden");
+    if (a.mode === "file" && a.url) {
+      $("stageAudioLabel").textContent = `🎵 ${a.title || "Audio"}`;
+      el.src = a.url;
+      el.play().catch(() => {});
+    } else if (window.HymnSynth) {
+      const icon = a.instrument === "piano" ? "🎼" : "🎹";
+      $("stageAudioLabel").textContent = `${icon} ${a.title || a.tuneId || "Hymn"} (${a.instrument})`;
+      window.HymnSynth.play({
+        tuneId: a.tuneId, notes: a.notes, bpm: a.bpm, instrument: a.instrument,
+        onEnd: () => { bar.classList.add("hidden"); },
+      });
+    }
+  }
+
+  async function uploadRoomSlides(files) {
+    if (!state.room || !files || !files.length) return;
+    $("slideUploadStatus").textContent = state.brand === "bh" ? "Subiendo…" : "Uploading…";
+    const fd = new FormData();
+    for (const f of files) fd.append("file", f, f.name);
+    const hdrs = {};
+    if (state.presenterToken) hdrs["X-Presenter-Token"] = state.presenterToken;
+    try {
+      const r = await fetch(`/api/rooms/${encodeURIComponent(state.room.code)}/slides`, { method: "POST", headers: hdrs, body: fd });
+      const d = await r.json();
+      if (!r.ok) {
+        $("slideUploadStatus").textContent = "⚠ " + (d.message || d.error || "Upload failed");
+        return;
+      }
+      state.slides = d.slides || [];
+      renderSlideDeck();
+      if (d.musicXml && window.HymnSynth) {
+        const parsed = window.HymnSynth.parseMusicXml(d.musicXml);
+        if (parsed) {
+          $("inpSynthNotes").value = parsed;
+          toast(state.brand === "bh" ? "🎹 Partitura MusicXML cargada en pestaña Órgano/Piano" : "🎹 MusicXML notes loaded in Organ/Piano tab", 4000);
+        }
+      }
+      $("slideUploadStatus").textContent = `✓ +${(d.added || []).length}`;
+    } catch (err) {
+      $("slideUploadStatus").textContent = "⚠ " + err.message;
+    }
+  }
+
+  // ==================== VOICE & VIDEO MESSAGE RECORDER IN CHAT (GROUP CHAT / WHATSAPP / TELEGRAM) ====================
+
+  function discardChatClip() {
+    if (state.clipRecorder && state.clipRecorder.state !== "inactive") { try { state.clipRecorder.stop(); } catch (_) {} }
+    if (state.clipStream) { state.clipStream.getTracks().forEach((t) => t.stop()); state.clipStream = null; }
+    clearInterval(state.clipTimerId);
+    state.clipRecorder = null;
+    state.clipBlob = null;
+    state.clipKind = null;
+    state.clipChunks = [];
+    $("chatClipRecBadge").classList.add("hidden");
+    $("chatMediaPreview").classList.add("hidden");
+    $("chatMediaPlayer").innerHTML = "";
+  }
+
+  async function toggleChatClipRec(kind) {
+    if (state.clipRecorder && state.clipRecorder.state === "recording") {
+      state.clipRecorder.stop();
+      return;
+    }
+    discardChatClip();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia(
+        kind === "video" ? { audio: true, video: { width: { ideal: 480 }, height: { ideal: 270 }, frameRate: { ideal: 15 } } } : { audio: true }
+      );
+      state.clipStream = stream;
+      state.clipKind = kind;
+      state.clipChunks = [];
+      const opts = kind === "video"
+        ? { mimeType: MediaRecorder.isTypeSupported("video/webm;codecs=vp8,opus") ? "video/webm;codecs=vp8,opus" : "video/webm", videoBitsPerSecond: 140_000, audioBitsPerSecond: 24_000 }
+        : { mimeType: MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "audio/webm", audioBitsPerSecond: 24_000 };
+      const mr = new MediaRecorder(stream, opts);
+      state.clipRecorder = mr;
+      mr.ondataavailable = (e) => { if (e.data && e.data.size > 0) state.clipChunks.push(e.data); };
+      mr.onstop = () => {
+        clearInterval(state.clipTimerId);
+        $("chatClipRecBadge").classList.add("hidden");
+        if (state.clipStream) { state.clipStream.getTracks().forEach((t) => t.stop()); state.clipStream = null; }
+        const mime = kind === "video" ? "video/webm" : "audio/webm";
+        const blob = new Blob(state.clipChunks, { type: mime });
+        state.clipBlob = blob;
+        const url = URL.createObjectURL(blob);
+        $("chatMediaPlayer").innerHTML = kind === "video"
+          ? `<video controls playsinline src="${url}"></video>`
+          : `<audio controls src="${url}"></audio>`;
+        $("chatMediaPreview").classList.remove("hidden");
+      };
+      mr.start(250);
+      state.clipStartTs = Date.now();
+      const maxSec = kind === "video" ? 12 : 40;
+      $("chatClipRecBadge").textContent = "● 00:00";
+      $("chatClipRecBadge").classList.remove("hidden");
+      state.clipTimerId = setInterval(() => {
+        const elap = Math.floor((Date.now() - state.clipStartTs) / 1000);
+        $("chatClipRecBadge").textContent = `● ${fmtDuration(elap)}`;
+        if (elap >= maxSec && mr.state === "recording") mr.stop();
+      }, 500);
+    } catch (_) {
+      toast(state.brand === "bh" ? "Permite acceso a micrófono/cámara para grabar nota." : "Allow mic/camera access to record clip.");
+    }
+  }
+
+  function sendClipToChat() {
+    if (!state.clipBlob || !state.clipKind) return;
+    if (state.clipBlob.size > 160_000) {
+      toast(state.brand === "bh" ? "Nota muy grande para chat en vivo (>160 KB): usa Guardar o WhatsApp/Telegram." : "Clip too large for live chat (>160 KB): use Save or WhatsApp/Telegram.", 4500);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const caption = $("inpChat").value.trim();
+      sendWs({
+        type: "chat",
+        text: caption || (state.clipKind === "video" ? "🎥 Video" : "🎙️ Audio"),
+        to: $("selChatTarget").value || "",
+        media: { kind: state.clipKind, dataUrl: reader.result },
+      });
+      $("inpChat").value = "";
+      discardChatClip();
+    };
+    reader.readAsDataURL(state.clipBlob);
+  }
+
+  function saveClipLocal() {
+    if (!state.clipBlob) return;
+    const ext = "webm";
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(state.clipBlob);
+    a.download = `${state.clipKind || "clip"}-${Date.now()}.${ext}`;
+    a.click();
+  }
+
+  async function shareClipExternal(channel) {
+    if (!state.clipBlob) return;
+    const room = state.room;
+    const invite = room ? buildFullInviteText(room.title, room.code, "", state.brand) : "";
+    const note = ($("inpChat").value.trim() ? $("inpChat").value.trim() + "\n\n" : "") + invite;
+    const fname = `${state.clipKind || "voice"}-${Date.now()}.webm`;
+    try {
+      const file = new File([state.clipBlob], fname, { type: state.clipBlob.type || "audio/webm" });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: room ? room.title : BRANDS[state.brand].title, text: note });
+        return;
+      }
+    } catch (_) {}
+    // Desktop fallback: download file so user can attach it + open WhatsApp/Telegram with the invite/question pre-filled
+    saveClipLocal();
+    if (channel === "wa") window.open(`https://wa.me/?text=${encodeURIComponent(note)}`, "_blank", "noopener");
+    else if (channel === "tg") window.open(`https://t.me/share/url?url=${encodeURIComponent(window.location.href)}&text=${encodeURIComponent(note)}`, "_blank", "noopener");
+    toast(state.brand === "bh" ? "Clip descargado — adjúntalo en WhatsApp/Telegram." : "Clip downloaded — attach it in WhatsApp/Telegram.", 4200);
+  }
+
   // ==================== TEARDOWN, MODALS & POPOVERS ====================
 
   function teardownCall(sendLeave = true) {
@@ -1892,6 +2549,16 @@
     state.waitingQueue = [];
     state.isHost = false;
     state.isCoHost = false;
+    state.canPresent = false;
+    state.presenterToken = null;
+    state.slides = [];
+    state.activeSlide = null;
+    state.textOverlay = null;
+    state.audioState = null;
+    discardChatClip();
+    applyStageAudio(null);
+    renderActiveSlide();
+    renderStageOverlay();
     window.WhiteboardEngine.applyState({ open: false, allowAll: false, strokes: [] });
     clearInterval(state.callTimerId);
     closeAllPopovers();
@@ -1951,10 +2618,22 @@
   }
 
   function bindEvents() {
-    // Host Login / Logout
+    // Host Login / Logout + Show/Remember Password + Change Password
     $("btnHostAuth").addEventListener("click", () => state.hostAuthed ? hostLogout() : promptHostLogin());
     $("btnSubmitHostLogin").addEventListener("click", submitHostLogin);
     $("inpHostPassword").addEventListener("keydown", (e) => { if (e.key === "Enter") submitHostLogin(); });
+    $("chkShowHostPw").addEventListener("change", (e) => {
+      $("inpHostPassword").type = e.target.checked ? "text" : "password";
+    });
+    $("chkRememberHostPw").addEventListener("change", (e) => {
+      if (!e.target.checked) { try { localStorage.removeItem("meetings_remember_pw"); } catch (_) {} }
+    });
+    $("btnChangeHostPw").addEventListener("click", changeHostPassword);
+    $("btnSaveExtraModal").addEventListener("click", async () => {
+      await saveIntegrations(true);
+      await openLiveDestinationsModal();
+      toast(state.brand === "bh" ? "✓ Sitios extra guardados" : "✓ Extra sites saved");
+    });
 
     // Brand switcher & tabs
     document.querySelectorAll("[data-brand-pick]").forEach((b) => b.addEventListener("click", () => {
@@ -1976,7 +2655,7 @@
     $("btnPreVbg").addEventListener("click", () => openModal("modalVbg"));
     $("selPreCam").addEventListener("change", (e) => { state.selectedCamId = e.target.value; initPreviewMedia(); });
     $("selPreMic").addEventListener("change", (e) => { state.selectedMicId = e.target.value; initPreviewMedia(); });
-    $("inpName").addEventListener("input", updatePreviewUI);
+    $("inpName").addEventListener("input", () => { saveDisplayName($("inpName").value); updatePreviewUI(); });
     $("inpRoomCode").addEventListener("input", updateDownloadLinks);
 
     $("btnModeDirect").addEventListener("click", () => {
@@ -2071,13 +2750,43 @@
         sendWs({ type: "host_spotlight", peerId: cur });
         return;
       }
+      if (t.dataset.schShare) {
+        const [ch, sid] = t.dataset.schShare.split(":");
+        const s = state.schedules.find((x) => x.id === sid);
+        if (s) shareInviteChannel(ch, s.title, s.code, s.passcode, s.brand, formatScheduleWhen(s));
+        return;
+      }
       if (t.dataset.pRename) { openRenameModal(t.dataset.pRename); return; }
       if (t.dataset.pMute) {
         const p = state.peers.get(t.dataset.pMute);
-        sendWs({ type: (p && p.muted) ? "host_ask_unmute" : "host_mute", peerId: t.dataset.pMute });
+        sendWs({ type: (p && p.muted) ? "host_unmute" : "host_mute", peerId: t.dataset.pMute });
         return;
       }
-      if (t.dataset.pStopvid) { sendWs({ type: "host_stop_video", peerId: t.dataset.pStopvid }); return; }
+      if (t.dataset.pVid) {
+        const p = state.peers.get(t.dataset.pVid);
+        sendWs({ type: (p && p.videoOff) ? "host_start_video" : "host_stop_video", peerId: t.dataset.pVid });
+        return;
+      }
+      if (t.dataset.pPres) {
+        const isCur = t.dataset.curPres === "1";
+        sendWs({ type: isCur ? "revoke_presenter" : "grant_presenter", peerId: t.dataset.pPres });
+        return;
+      }
+      if (t.dataset.presTab) {
+        document.querySelectorAll("[data-pres-tab]").forEach((b) => b.classList.toggle("active", b === t));
+        document.querySelectorAll(".pres-pane").forEach((p) => p.classList.toggle("hidden", p.id !== `presPane-${t.dataset.presTab}`));
+        return;
+      }
+      if (t.dataset.showSlide) {
+        const sl = state.slides.find((x) => x.id === t.dataset.showSlide);
+        if (sl) { sendWs({ type: "present_slide", slide: sl }); closeModal("modalPresent"); }
+        return;
+      }
+      if (t.dataset.playRoomAudio) {
+        const a = state.slides.find((x) => x.id === t.dataset.playRoomAudio);
+        if (a) sendWs({ type: "stage_audio", action: "play", mode: "file", url: a.url, title: a.title });
+        return;
+      }
       if (t.dataset.pLower) { sendWs({ type: "host_lower_hand", peerId: t.dataset.pLower }); return; }
       if (t.dataset.pCohost) {
         const isCur = t.dataset.curCohost === "1";
@@ -2307,18 +3016,77 @@
       else openPanel("chat");
     });
     $("btnShare").addEventListener("click", () => toggleScreenShare(false));
+    $("btnPresent").addEventListener("click", openPresentModal);
     $("btnRecord").addEventListener("click", () => state.recActive ? stopRecording() : startRecording());
     $("btnPauseRec").addEventListener("click", pauseResumeRecording);
-    $("btnLive").addEventListener("click", () => openModal("modalLive"));
+    $("btnLive").addEventListener("click", openLiveDestinationsModal);
     $("btnStartLiveStream").addEventListener("click", startLiveBroadcast);
-    $("btnStopLiveStream").addEventListener("click", () => { stopLiveBroadcast(); closeModal("modalLive"); });
+    $("btnStopLiveStream").addEventListener("click", () => {
+      if (state.liveActive) stopLiveBroadcast();
+      if (state.recActive) stopRecording();
+      closeModal("modalLive");
+    });
     $("btnVbg").addEventListener("click", () => openModal("modalVbg"));
+    $("btnHandBar").addEventListener("click", () => {
+      state.handRaised = !state.handRaised;
+      updateCallLabels();
+      sendWs({ type: "state", handRaised: state.handRaised });
+    });
     $("btnReact").addEventListener("click", () => togglePopover("popReactions"));
     $("btnToggleHand").addEventListener("click", () => {
       state.handRaised = !state.handRaised;
+      updateCallLabels();
       sendWs({ type: "state", handRaised: state.handRaised });
       closeAllPopovers();
     });
+    // Share invite via Email / WhatsApp / Telegram inside live room
+    $("btnShareEmail").addEventListener("click", () => { if (state.room) shareInviteChannel("email", state.room.title, state.room.code, "", state.brand); });
+    $("btnShareWa").addEventListener("click", () => { if (state.room) shareInviteChannel("wa", state.room.title, state.room.code, "", state.brand); });
+    $("btnShareTg").addEventListener("click", () => { if (state.room) shareInviteChannel("tg", state.room.title, state.room.code, "", state.brand); });
+
+    // Voice & Video Message recorder in Chat
+    $("btnChatVoice").addEventListener("click", () => toggleChatClipRec("audio"));
+    $("btnChatVideo").addEventListener("click", () => toggleChatClipRec("video"));
+    $("btnSendClipChat").addEventListener("click", sendClipToChat);
+    $("btnSendClipWa").addEventListener("click", () => shareClipExternal("wa"));
+    $("btnSendClipTg").addEventListener("click", () => shareClipExternal("tg"));
+    $("btnSaveClip").addEventListener("click", saveClipLocal);
+    $("btnDiscardClip").addEventListener("click", discardChatClip);
+
+    // Presenter Deck, Text/Hymn Overlay & Organ-Piano Synth controls
+    $("inpSlideFiles").addEventListener("change", (e) => {
+      if (e.target.files && e.target.files.length) uploadRoomSlides(e.target.files);
+      e.target.value = "";
+    });
+    $("btnSlidePrev").addEventListener("click", () => stepSlide(-1));
+    $("btnSlideNext").addEventListener("click", () => stepSlide(1));
+    $("btnSlideClose").addEventListener("click", () => sendWs({ type: "present_slide", slide: null }));
+    $("btnStopSlideModal").addEventListener("click", () => { sendWs({ type: "present_slide", slide: null }); closeModal("modalPresent"); });
+    $("btnShowOverlay").addEventListener("click", () => {
+      const mode = $("selOverlayMode").value;
+      const title = $("inpOverlayTitle").value.trim();
+      const body = $("inpOverlayBody").value.trim();
+      if (!title && !body) return;
+      if (mode === "fullscreen_slide") {
+        sendWs({ type: "present_slide", slide: { kind: "text", title, body, footer: state.room ? state.room.title : "" } });
+      } else {
+        sendWs({ type: "stage_overlay", mode, title, body });
+      }
+      closeModal("modalPresent");
+    });
+    $("btnHideOverlay").addEventListener("click", () => sendWs({ type: "stage_overlay", mode: "off" }));
+    $("btnClearOverlayStage").addEventListener("click", () => sendWs({ type: "stage_overlay", mode: "off" }));
+    $("btnPlaySynth").addEventListener("click", () => {
+      const tuneId = $("selHymnTune").value;
+      const notes = $("inpSynthNotes").value.trim();
+      const bpm = Number($("inpSynthBpm").value || 92);
+      const inst = $("selSynthInst").value || "organ";
+      const lbl = $("selHymnTune").selectedOptions[0]?.textContent || "Hymn";
+      sendWs({ type: "stage_audio", action: "play", mode: "synth", instrument: inst, tuneId, notes, bpm, title: lbl });
+      closeModal("modalPresent");
+    });
+    $("btnStopSynth").addEventListener("click", () => sendWs({ type: "stage_audio", action: "stop" }));
+    $("btnStopStageAudio").addEventListener("click", () => sendWs({ type: "stage_audio", action: "stop" }));
     $("btnRenameBar").addEventListener("click", () => openRenameModal(state.myPeerId));
     $("btnConfirmRename").addEventListener("click", confirmRename);
     $("inpRename").addEventListener("keydown", (e) => { if (e.key === "Enter") confirmRename(); });

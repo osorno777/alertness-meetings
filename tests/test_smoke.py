@@ -27,7 +27,10 @@ async def run_tests() -> None:
     with tempfile.TemporaryDirectory(prefix="meetings_ci_") as tmpdir:
         tmp = Path(tmpdir)
         orig_db, orig_rec_dir, orig_int = server.DB_FILE, MP.RECORDINGS_DIR, MP.INTEGRATIONS_FILE
+        orig_sec, orig_rm = server.ADMIN_SECRET_FILE, server.ROOM_MEDIA_DIR
         server.DB_FILE = tmp / "meetings_db.json"
+        server.ADMIN_SECRET_FILE = tmp / ".admin_secret"
+        server.ROOM_MEDIA_DIR = tmp / "room_media"
         MP.RECORDINGS_DIR = tmp / "recordings"
         MP.RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
         MP.INTEGRATIONS_FILE = tmp / "integrations.json"
@@ -47,7 +50,7 @@ async def run_tests() -> None:
             async with aiohttp.ClientSession() as anon:
                 r = await anon.get(f"{base}/api/health")
                 h = await r.json()
-                assert r.status == 200 and h["ok"] and h["version"] == "2.2" and h["authRequired"] is True
+                assert r.status == 200 and h["ok"] and h["version"] == "2.3" and h["authRequired"] is True
                 assert r.headers.get("X-Content-Type-Options") == "nosniff"
                 assert r.headers.get("X-Frame-Options") == "SAMEORIGIN"
 
@@ -230,14 +233,56 @@ async def run_tests() -> None:
                     await ws1.send_json({"type": "admit", "peerId": g2_id})
                     await recv_until(ws2, "joined")
 
-                    # Co-Host moderator controls: ask_unmute, stop_video, spotlight for everyone
+                    # Co-Host moderator controls: mute, unmute, stop_video, start_video, spotlight, broadcast_notice
                     await ws1.send_json({"type": "host_ask_unmute", "peerId": g2_id})
                     assert (await recv_until(ws2, "ask_unmute"))["by"] == "Diacono"
+                    await ws1.send_json({"type": "host_unmute", "peerId": g2_id})
+                    assert (await recv_until(ws2, "force_unmute"))["by"] == "Diacono"
                     await ws1.send_json({"type": "host_stop_video", "peerId": g2_id})
                     assert (await recv_until(ws2, "force_stop_video"))["by"] == "Diacono"
+                    await ws1.send_json({"type": "host_start_video", "peerId": g2_id})
+                    assert (await recv_until(ws2, "force_start_video"))["by"] == "Diacono"
                     await ws1.send_json({"type": "host_spotlight", "peerId": host_id})
                     ru_spot = await recv_until(ws2, "room_updated")
                     assert ru_spot["room"]["spotlightId"] == host_id
+
+                    # Voice announcement broadcast_notice on recording start/stop
+                    await ws1.send_json({"type": "rec_status", "active": True, "destinations": ["Bautistas Históricos — YouTube", "iVoox", "Disco local"]})
+                    bn = await recv_until(ws2, "broadcast_notice")
+                    assert bn["action"] == "started" and "iVoox" in bn["destinations"]
+
+                    # Presenter tools: grant_presenter -> upload slide + present_slide + stage_overlay + stage_audio
+                    await ws1.send_json({"type": "grant_presenter", "peerId": g2_id})
+                    pr_msg = await recv_until(ws2, "presenter_role")
+                    assert pr_msg["canPresent"] is True and pr_msg.get("presenterToken")
+                    # Unauthenticated slide upload must 401
+                    png_1x1 = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+                               b"\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82")
+                    f_bad = aiohttp.FormData(); f_bad.add_field("file", png_1x1, filename="hymn.png", content_type="image/png")
+                    assert (await guest.post(f"{base}/api/rooms/{c2}/slides", data=f_bad)).status == 401
+                    f_ok = aiohttp.FormData(); f_ok.add_field("file", png_1x1, filename="hymn.png", content_type="image/png")
+                    up_sl = await guest.post(f"{base}/api/rooms/{c2}/slides", data=f_ok, headers={"X-Presenter-Token": pr_msg["presenterToken"]})
+                    assert up_sl.status == 200
+                    sl_obj = (await up_sl.json())["added"][0]
+                    assert (await guest.get(f"{base}{sl_obj['url']}")).status == 200
+                    await ws2.send_json({"type": "present_slide", "slide": sl_obj})
+                    assert (await recv_until(ws1, "present_slide"))["slide"]["id"] == sl_obj["id"]
+                    await ws2.send_json({"type": "stage_overlay", "mode": "lower_third", "title": "Castillo Fuerte", "body": "Estrofa 1"})
+                    assert (await recv_until(ws1, "stage_overlay"))["overlay"]["title"] == "Castillo Fuerte"
+                    await ws2.send_json({"type": "stage_audio", "action": "play", "mode": "synth", "instrument": "organ", "tuneId": "doxology", "bpm": 92})
+                    assert (await recv_until(ws1, "stage_audio"))["audio"]["instrument"] == "organ"
+
+                    # Inline voice note in chat (safe audio dataUrl accepted; unsafe text/html rejected)
+                    await ws2.send_json({"type": "chat", "text": "", "media": {"kind": "audio", "dataUrl": "data:text/html;base64,PHNjcmlwdD4="}})
+                    await ws2.send_json({"type": "chat", "text": "Pregunta", "media": {"kind": "audio", "dataUrl": "data:audio/webm;base64,GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibQ=="}})
+                    cm_aud = await recv_until(ws1, "chat")
+                    assert cm_aud["message"]["media"]["kind"] == "audio" and cm_aud["message"]["text"] == "Pregunta"
+
+                    # Change password endpoint (rejects weak/placeholder, accepts strong, then restores)
+                    assert (await host.post(f"{base}/api/auth/change-password", json={"newPassword": "change-me-bad"})).status == 400
+                    assert (await host.post(f"{base}/api/auth/change-password", json={"newPassword": "short"})).status == 400
+                    assert (await host.post(f"{base}/api/auth/change-password", json={"currentPassword": TEST_ADMIN_PW, "newPassword": "new-strong-password-2027"})).status == 200
+                    assert (await host.post(f"{base}/api/auth/change-password", json={"currentPassword": "new-strong-password-2027", "newPassword": TEST_ADMIN_PW})).status == 200
 
                     # Member-to-member DM under 'everyone' -> succeeds; under 'public_only' -> blocked!
                     await ws2.send_json({"type": "chat", "to": g1_id, "text": "Hola diacono"})
@@ -294,6 +339,7 @@ async def run_tests() -> None:
         finally:
             await runner.cleanup()
             server.DB_FILE, MP.RECORDINGS_DIR, MP.INTEGRATIONS_FILE = orig_db, orig_rec_dir, orig_int
+            server.ADMIN_SECRET_FILE, server.ROOM_MEDIA_DIR = orig_sec, orig_rm
 
     print("\nALL_SMOKE_TESTS_PASSED")
 

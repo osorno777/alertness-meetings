@@ -70,6 +70,8 @@ window.VirtualBgEngine = (() => {
     bgCache.width = w;
     bgCache.height = h;
     const bc = bgCache.getContext("2d");
+    bc.imageSmoothingEnabled = true;
+    bc.imageSmoothingQuality = "high";
     const ir = bgImg.width / Math.max(1, bgImg.height);
     const cr = w / h;
     let dw = w, dh = h, dx = 0, dy = 0;
@@ -99,15 +101,22 @@ window.VirtualBgEngine = (() => {
     if (!ctx || !canvas || mode === "none") return;
     const w = canvas.width, h = canvas.height;
     const preset = PRESETS.find((p) => p.id === mode) || PRESETS[0];
-    // 1. Paint crisp foreground into maskCanvas using destination-in with segmentation mask
+    // 1. Cut out the FULL-RES crisp live camera frame (srcVideo, not downscaled results.image)
+    //    using a lightly feathered segmentation mask so edges are smooth while face & text stay HD sharp.
     maskCtx.clearRect(0, 0, w, h);
     maskCtx.save();
-    maskCtx.drawImage(results.image, 0, 0, w, h);
-    maskCtx.globalCompositeOperation = "destination-in";
+    maskCtx.imageSmoothingEnabled = true;
+    maskCtx.imageSmoothingQuality = "high";
+    maskCtx.filter = "blur(1.5px)";
     maskCtx.drawImage(results.segmentationMask, 0, 0, w, h);
+    maskCtx.filter = "none";
+    maskCtx.globalCompositeOperation = "source-in";
+    maskCtx.drawImage(srcVideo && srcVideo.readyState >= 2 ? srcVideo : results.image, 0, 0, w, h);
     maskCtx.restore();
-    // 2. Paint virtual background on main canvas, then overlay crisp foreground
+    // 2. Paint sharp HD background on main canvas, then overlay crisp HD foreground
     ctx.clearRect(0, 0, w, h);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
     drawBackground(ctx, w, h, preset);
     ctx.drawImage(maskCanvas, 0, 0, w, h);
   }
@@ -180,8 +189,9 @@ window.VirtualBgEngine = (() => {
       srcVideo.playsInline = true;
     }
     const settings = rawStream.getVideoTracks()[0].getSettings();
-    const w = Math.min(640, settings.width || 640);
-    const h = Math.min(360, settings.height || 360);
+    // Keep full native HD sharpness (up to 1280x720) so face and background text never look fuzzy
+    const w = Math.min(1280, Math.max(640, settings.width || 1280));
+    const h = Math.min(720, Math.max(360, settings.height || 720));
     if (!canvas) {
       canvas = document.createElement("canvas");
       ctx = canvas.getContext("2d");
@@ -193,9 +203,9 @@ window.VirtualBgEngine = (() => {
     rebuildBgCache(w, h);
     srcVideo.srcObject = new MediaStream([rawStream.getVideoTracks()[0]]);
     try { await srcVideo.play(); } catch (_) {}
-    outStream = canvas.captureStream(20);
+    outStream = canvas.captureStream(24);
     tick();
-    timerId = setInterval(tick, 50);
+    timerId = setInterval(tick, 42);
     return outStream.getVideoTracks()[0] || null;
   }
 

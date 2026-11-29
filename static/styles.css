@@ -572,13 +572,99 @@ html[data-brand="bh"] .clock-card { background: linear-gradient(135deg, #2b2616,
   background: rgba(5,9,17,.75); backdrop-filter: blur(6px); padding: 16px;
 }
 .modal-card {
-  width: 100%; max-width: 580px; background: var(--surface); border: 1px solid var(--border);
+  width: 100%; max-width: 580px; max-height: 90vh; overflow-y: auto; background: var(--surface); border: 1px solid var(--border);
   border-radius: 16px; padding: 20px; box-shadow: var(--shadow);
 }
-.modal-card.sm { max-width: 400px; }
+.modal-card.sm { max-width: 420px; }
+.modal-card.lg { max-width: 680px; }
 .modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
 .modal-head h3 { margin: 0; }
 .modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+
+.zbtn.hand-up { background: rgba(245,158,11,.24); color: #fcd34d; }
+.dest-cfg-row {
+  padding: 10px 12px; border-radius: 10px; background: var(--bg2); border: 1px solid var(--border);
+  margin-bottom: 9px;
+}
+.dest-cfg-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  margin-bottom: 6px; font-size: .86rem;
+}
+.dest-cfg-head a { font-size: .78rem; }
+.live-dest-list { display: flex; flex-direction: column; gap: 7px; margin-top: 10px; }
+.live-dest-row {
+  padding: 9px 11px; border-radius: 10px; background: var(--bg2); border: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.live-dest-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.live-dest-row input[type="password"], .live-dest-row input[type="text"] {
+  width: 100%; padding: 6px 9px; border-radius: 7px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--text); font-size: .8rem;
+}
+.custom-dest-details {
+  margin-top: 10px; padding: 9px 11px; border-radius: 10px; background: rgba(255,255,255,.03); border: 1px solid var(--border);
+}
+.custom-dest-details summary { cursor: pointer; font-weight: 600; font-size: .85rem; }
+.custom-dest-editor { display: flex; flex-direction: column; gap: 8px; }
+.custom-slot-card {
+  padding: 9px; border-radius: 9px; background: var(--bg2); border: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.custom-slot-grid { display: grid; grid-template-columns: 110px 1fr; gap: 6px; }
+.custom-slot-card input, .custom-slot-card select {
+  width: 100%; padding: 6px 8px; border-radius: 7px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--text); font-size: .8rem;
+}
+.chat-media-tools { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.chat-media-preview {
+  padding: 8px; border-radius: 9px; background: rgba(45,140,255,.10); border: 1px solid rgba(45,140,255,.35);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.chat-media-preview audio, .chat-media-preview video { width: 100%; max-height: 140px; border-radius: 7px; }
+.chat-msg audio, .chat-msg video { width: 100%; max-height: 170px; margin-top: 6px; border-radius: 7px; }
+
+/* Slide / Hymnal Presentation Stage + On-Screen Text Overlay + Worship Audio */
+.slide-stage { background: #0c0c0e; }
+.slide-body-wrap { flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; padding: 10px; }
+.slide-img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px; }
+.slide-text-card {
+  width: 100%; height: 100%; display: flex; flex-direction: column; justify-content: center; gap: 16px;
+  padding: 28px 44px; background: radial-gradient(circle at top, #1f1b15, #0a0a0c);
+  color: #fde047; border-radius: 8px; overflow-y: auto;
+}
+.slide-text-title { font-size: 2rem; font-weight: 800; line-height: 1.2; text-shadow: 0 2px 10px rgba(0,0,0,.7); }
+.slide-text-body { font-size: 1.45rem; line-height: 1.55; white-space: pre-wrap; color: #fef08a; font-family: Georgia, "Noto Serif", serif; }
+.slide-text-footer { font-size: 1rem; font-weight: 700; color: #fff; background: rgba(0,0,0,.75); padding: 8px 14px; border-radius: 6px; text-align: center; }
+.slide-nav-bar { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 6px 12px; background: #141416; border-top: 1px solid rgba(255,255,255,.08); }
+
+.stage-text-overlay {
+  position: absolute; left: 50%; transform: translateX(-50%); z-index: 25;
+  max-width: 88%; text-align: center; pointer-events: auto;
+  background: rgba(0,0,0,.84); border: 1px solid rgba(253,224,71,.45); border-radius: 10px; padding: 10px 22px;
+}
+.stage-text-overlay.lower_third { bottom: 16px; }
+.stage-text-overlay.fullscreen { top: 50%; transform: translate(-50%, -50%); padding: 24px 32px; max-height: 75%; overflow-y: auto; }
+.sto-title { font-size: 1.25rem; font-weight: 800; color: #fde047; }
+.sto-body { font-size: 1rem; color: #fef9c3; white-space: pre-wrap; margin-top: 4px; }
+.sto-close { position: absolute; top: 6px; right: 8px; background: none; border: none; color: #fca5a5; cursor: pointer; font-weight: 800; }
+
+.stage-audio-bar {
+  position: absolute; right: 14px; bottom: 14px; z-index: 26;
+  display: flex; align-items: center; gap: 8px; padding: 6px 12px;
+  border-radius: 999px; background: rgba(16,24,40,.92); border: 1px solid rgba(212,163,71,.5); color: #fde68a; font-size: .82rem; font-weight: 600;
+}
+.pres-tabs { display: flex; gap: 6px; margin-bottom: 12px; background: var(--bg2); padding: 4px; border-radius: 10px; }
+.pres-pane textarea {
+  width: 100%; padding: 9px 11px; border-radius: 9px; border: 1px solid var(--border);
+  background: var(--bg2); color: var(--text); font-size: .92rem; font-family: inherit;
+}
+.slide-deck-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; max-height: 280px; overflow-y: auto; }
+.slide-thumb-btn {
+  display: flex; flex-direction: column; gap: 4px; padding: 6px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--bg2); color: var(--text); cursor: pointer; text-align: left; font-size: .76rem;
+}
+.slide-thumb-btn:hover { border-color: var(--accent); }
+.slide-thumb-btn img { width: 100%; height: 82px; object-fit: cover; border-radius: 5px; background: #000; }
 
 .vbg-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
 @media (max-width: 520px) { .vbg-grid { grid-template-columns: repeat(2, 1fr); } }

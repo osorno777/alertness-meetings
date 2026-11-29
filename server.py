@@ -20,6 +20,7 @@ import math
 import os
 import re
 import secrets
+import shutil
 import socket
 import ssl
 import time
@@ -36,6 +37,7 @@ BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = MP.DATA_DIR
 STATIC_DIR = BASE_DIR / "static"
 CERTS_DIR = BASE_DIR / "certs"
+ROOM_MEDIA_DIR = DATA_DIR / "room_media"
 DB_FILE = DATA_DIR / "meetings_db.json"
 ADMIN_SECRET_FILE = DATA_DIR / ".admin_secret"
 HTTP_PORT = int(MP.read_dotenv_val("MEETINGS_HTTP_PORT") or "8765")
@@ -224,6 +226,50 @@ async def handle_auth_logout(request: web.Request) -> web.Response:
     return resp
 
 
+async def handle_auth_change_password(request: web.Request) -> web.Response:
+    """Allow an authenticated Host (or admin console with Bearer token) to rotate the Host Admin password live."""
+    global ADMIN_PASSWORD, ADMIN_PASSWORD_SOURCE
+    require_host(request)
+    ip = _client_ip(request)
+    now = time.time()
+    _LOGIN_FAILS[ip] = [t for t in _LOGIN_FAILS[ip] if now - t < 60.0]
+    if len(_LOGIN_FAILS[ip]) >= 10:
+        return web.json_response({"error": "too_many_attempts"}, status=429)
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    cur_pw = str(data.get("currentPassword") or "")
+    new_pw = str(data.get("newPassword") or "").strip()
+    if cur_pw and not secrets.compare_digest(_b(cur_pw), _b(ADMIN_PASSWORD)):
+        _LOGIN_FAILS[ip].append(now)
+        return web.json_response({"error": "invalid_current_password"}, status=401)
+    if len(new_pw) < 8 or len(new_pw) > 128 or new_pw.lower().startswith("change-me"):
+        return web.json_response({"error": "weak_password", "message": "Password must be 8-128 chars and not a placeholder."}, status=400)
+    try:
+        new_pw.encode("utf-8")
+    except UnicodeEncodeError:
+        return web.json_response({"error": "invalid_password_chars"}, status=400)
+    tmp = ADMIN_SECRET_FILE.with_suffix(".tmp")
+    tmp.write_text(new_pw + "\n", encoding="utf-8")
+    tmp.replace(ADMIN_SECRET_FILE)
+    ADMIN_PASSWORD = new_pw
+    ADMIN_PASSWORD_SOURCE = ".admin_secret (updated)"
+    exp = int(now) + SESSION_TTL_SEC
+    resp = web.json_response({"ok": True, "persistedTo": ".admin_secret", "expiresAt": exp * 1000})
+    is_https = TRUST_PROXY or (request.headers.get("X-Forwarded-Proto") or request.scheme) == "https"
+    resp.set_cookie(
+        SESSION_COOKIE,
+        _sign_session(exp),
+        max_age=SESSION_TTL_SEC,
+        httponly=True,
+        samesite="Lax",
+        secure=is_https,
+        path="/",
+    )
+    return resp
+
+
 def detect_lan_ip() -> str:
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -292,34 +338,64 @@ def clean_code(raw: str) -> str:
 
 DEFAULT_SCHEDULES = [
     {
-        "id": "bh-domingo",
+        "id": "bh-escuela-dominical",
         "brand": "bh",
-        "title": "Culto Dominical — Bautistas Históricos",
-        "code": "culto-dominical",
+        "title": "Escuela Dominical de Bautistas Históricos",
+        "code": "escuela-dominical",
         "recurrence": "weekly",
         "days": [0],  # 0=Sun..6=Sat
         "date": "",
-        "time": "11:00",
+        "time": "10:30",
         "durationMin": 90,
-        "waitingRoom": False,
-        "passcode": "",
+        "waitingRoom": True,
+        "passcode": "BH2027",
         "autoRecord": True,
-        "notes": "Reunión semanal todos los domingos.",
+        "notes": "Domingo 10:30 (Hora de Chile) — Horario fijo de ministerio.php.",
     },
     {
-        "id": "bh-miercoles",
+        "id": "bh-culto-adoracion",
         "brand": "bh",
-        "title": "Estudio Bíblico y Oración",
-        "code": "estudio-biblico",
+        "title": "Culto de Adoración de Bautistas Históricos",
+        "code": "culto-adoracion",
         "recurrence": "weekly",
-        "days": [3],
+        "days": [0],
         "date": "",
-        "time": "19:30",
+        "time": "18:30",
+        "durationMin": 90,
+        "waitingRoom": True,
+        "passcode": "BH2027",
+        "autoRecord": True,
+        "notes": "Domingo 18:30 (Hora de Chile) — Horario fijo de ministerio.php.",
+    },
+    {
+        "id": "bh-estudio-martes",
+        "brand": "bh",
+        "title": "Estudio de Libro Teológico o Comentario Bíblico — Martes",
+        "code": "estudio-martes",
+        "recurrence": "weekly",
+        "days": [2],
+        "date": "",
+        "time": "21:05",
+        "durationMin": 75,
+        "waitingRoom": True,
+        "passcode": "BH2027",
+        "autoRecord": True,
+        "notes": "Martes 21:05 (Hora de Chile) — Horario fijo de ministerio.php.",
+    },
+    {
+        "id": "bh-discipulado",
+        "brand": "bh",
+        "title": "Clases de Discipulado — Bautistas Históricos",
+        "code": "discipulado-bh",
+        "recurrence": "weekly",
+        "days": [5, 6],
+        "date": "",
+        "time": "21:00",
         "durationMin": 60,
         "waitingRoom": True,
-        "passcode": "",
+        "passcode": "BH2027",
         "autoRecord": True,
-        "notes": "Estudio bíblico fijo cada miércoles.",
+        "notes": "Viernes y Sábado 21:00 (Hora de Chile) — Clases de Discipulado.",
     },
     {
         "id": "al-briefing",
@@ -382,6 +458,7 @@ class Peer:
             "name": self.name,
             "isHost": self.peer_id == room.host_id,
             "isCoHost": self.peer_id in room.cohost_ids,
+            "canPresent": room.can_present(self.peer_id),
             "muted": self.muted,
             "videoOff": self.video_off,
             "handRaised": self.hand_raised,
@@ -415,16 +492,26 @@ class Room:
     wb_theme: str = "light"
     wb_strokes: list[dict[str, Any]] = field(default_factory=list)
     host_token: str = field(default_factory=lambda: secrets.token_urlsafe(18))
+    presenter_token: str = field(default_factory=lambda: secrets.token_urlsafe(18))
     host_id: str | None = None
     cohost_ids: set[str] = field(default_factory=set)
+    presenter_ids: set[str] = field(default_factory=set)
     created_at: float = field(default_factory=time.time)
     peers: dict[str, Peer] = field(default_factory=dict)
     waiting: dict[str, Peer] = field(default_factory=dict)
     chat: list[dict[str, Any]] = field(default_factory=list)
     live_targets: list[str] = field(default_factory=list)
+    recording_destinations: list[str] = field(default_factory=list)
+    slides: list[dict[str, Any]] = field(default_factory=list)
+    active_slide: dict[str, Any] | None = None
+    text_overlay: dict[str, Any] | None = None
+    audio_state: dict[str, Any] | None = None
 
     def is_moderator(self, pid: str | None) -> bool:
         return bool(pid) and (pid == self.host_id or pid in self.cohost_ids)
+
+    def can_present(self, pid: str | None) -> bool:
+        return self.is_moderator(pid) or (bool(pid) and pid in self.presenter_ids)
 
     def has_online_moderator(self) -> bool:
         return (self.host_id in self.peers) or any(c in self.peers for c in self.cohost_ids)
@@ -458,6 +545,7 @@ class Room:
             "hostId": self.host_id,
             "cohostIds": sorted(self.cohost_ids),
             "liveTargets": list(self.live_targets),
+            "recordingDestinations": list(self.recording_destinations),
             "createdAt": int(self.created_at * 1000),
         }
 
@@ -501,16 +589,23 @@ async def admit_peer_to_room(room: Room, peer: Peer, make_host: bool = False) ->
     room.peers[peer.peer_id] = peer
     is_host = peer.peer_id == room.host_id
     is_cohost = peer.peer_id in room.cohost_ids
+    can_pres = room.can_present(peer.peer_id)
     await send_json(peer.ws, {
         "type": "joined",
         "peerId": peer.peer_id,
         "room": room.summary(),
         "isHost": is_host,
         "isCoHost": is_cohost,
+        "canPresent": can_pres,
         "hostToken": room.host_token if is_host else None,
+        "presenterToken": room.presenter_token if can_pres else None,
         "peers": existing,
         "chat": room.chat[-100:],
         "whiteboard": room.wb_state(),
+        "slides": room.slides[-60:] if can_pres else [],
+        "activeSlide": room.active_slide,
+        "textOverlay": room.text_overlay,
+        "audioState": room.audio_state,
         "muteOnEntry": (not is_host and not is_cohost and room.mute_on_entry),
     })
     await broadcast(room, {
@@ -601,7 +696,7 @@ async def handle_health(request: web.Request) -> web.Response:
     cleanup_empty_rooms()
     return web.json_response({
         "ok": True,
-        "version": "2.2",
+        "version": "2.3",
         "service": "Reuniones Bautistas Históricos / Alertness Meetings",
         "brands": ["bh", "alertness"],
         "bindHost": BIND_HOST,
@@ -626,6 +721,130 @@ async def handle_list_rooms(request: web.Request) -> web.Response:
         if (not brand or brand not in VALID_BRANDS or r.brand == brand)
     ]
     return web.json_response({"rooms": rooms})
+
+
+def _cleanup_room_media(code: str) -> None:
+    d = ROOM_MEDIA_DIR / code
+    if d.exists():
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _presenter_authorized(request: web.Request, room: Room) -> bool:
+    if is_host_authenticated(request):
+        return True
+    tok = request.headers.get("X-Presenter-Token", "").strip()
+    return bool(tok) and secrets.compare_digest(_b(tok), _b(room.presenter_token))
+
+
+def _render_pdf_slides_sync(pdf_path: Path, out_dir: Path, stem: str, room_code: str, max_pages: int = 40) -> list[dict[str, Any]]:
+    import pymupdf
+    slides: list[dict[str, Any]] = []
+    doc = pymupdf.open(pdf_path)
+    try:
+        for i in range(min(doc.page_count, max_pages)):
+            fname = f"{stem}_p{i + 1:02d}.png"
+            out_file = out_dir / fname
+            pix = doc[i].get_pixmap(dpi=150)
+            pix.save(str(out_file))
+            slides.append({
+                "id": secrets.token_hex(4),
+                "kind": "image",
+                "title": f"{pdf_path.stem} — p.{i + 1}",
+                "url": f"/api/rooms/{room_code}/media/{fname}",
+            })
+    finally:
+        doc.close()
+    return slides
+
+
+async def handle_upload_room_slide(request: web.Request) -> web.Response:
+    code = clean_code(request.match_info.get("code", ""))
+    room = ROOMS.get(code)
+    if not room:
+        raise web.HTTPNotFound()
+    if not _presenter_authorized(request, room):
+        raise web.HTTPUnauthorized(text=json.dumps({"error": "presenter_auth_required"}), content_type="application/json")
+    if len(room.slides) >= 60:
+        return web.json_response({"error": "deck_limit_reached"}, status=400)
+
+    reader = await request.multipart()
+    room_dir = ROOM_MEDIA_DIR / code
+    room_dir.mkdir(parents=True, exist_ok=True)
+    added: list[dict[str, Any]] = []
+    extracted_notes = ""
+    MAX_FILE = 15 * 1024 * 1024
+
+    while True:
+        part = await reader.next()
+        if part is None:
+            break
+        if part.name != "file":
+            continue
+        raw_name = Path(part.filename or "slide").name
+        ext = Path(raw_name).suffix.lower()
+        if ext not in (".png", ".jpg", ".jpeg", ".webp", ".pdf", ".mp3", ".wav", ".ogg", ".xml", ".musicxml"):
+            return web.json_response({"error": "unsupported_file_type", "allowed": [".png", ".jpg", ".webp", ".pdf", ".mp3", ".wav", ".ogg", ".xml", ".musicxml"]}, status=400)
+        stem = "sl_" + secrets.token_hex(5)
+        tmp_path = room_dir / f"{stem}{ext}"
+        total = 0
+        with tmp_path.open("wb") as fh:
+            while True:
+                chunk = await part.read_chunk(1024 * 128)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_FILE:
+                    fh.close()
+                    tmp_path.unlink(missing_ok=True)
+                    return web.json_response({"error": "file_too_large"}, status=413)
+                fh.write(chunk)
+        if total == 0:
+            tmp_path.unlink(missing_ok=True)
+            continue
+        if ext in (".png", ".jpg", ".jpeg", ".webp"):
+            added.append({
+                "id": secrets.token_hex(4),
+                "kind": "image",
+                "title": raw_name[:80],
+                "url": f"/api/rooms/{code}/media/{tmp_path.name}",
+            })
+        elif ext in (".mp3", ".wav", ".ogg"):
+            added.append({
+                "id": secrets.token_hex(4),
+                "kind": "audio",
+                "title": raw_name[:80],
+                "url": f"/api/rooms/{code}/media/{tmp_path.name}",
+            })
+        elif ext == ".pdf":
+            try:
+                pdf_slides = await asyncio.to_thread(_render_pdf_slides_sync, tmp_path, room_dir, stem, code, max(1, 60 - len(room.slides)))
+                added.extend(pdf_slides)
+            except Exception as exc:
+                return web.json_response({"error": "pdf_render_failed", "message": str(exc)[:180]}, status=400)
+            finally:
+                tmp_path.unlink(missing_ok=True)
+        elif ext in (".xml", ".musicxml"):
+            extracted_notes = tmp_path.read_text(encoding="utf-8", errors="ignore")[:200_000]
+            tmp_path.unlink(missing_ok=True)
+
+    room.slides.extend(added)
+    room.slides = room.slides[-60:]
+    for pid, p in list(room.peers.items()):
+        if room.can_present(pid):
+            await send_json(p.ws, {"type": "deck_updated", "slides": room.slides})
+    return web.json_response({"added": added, "slides": room.slides, "musicXml": extracted_notes})
+
+
+async def handle_get_room_media(request: web.Request) -> web.StreamResponse:
+    code = clean_code(request.match_info.get("code", ""))
+    fname = request.match_info.get("filename", "")
+    if code not in ROOMS or not re.fullmatch(r"[A-Za-z0-9._\-]{1,96}", fname):
+        raise web.HTTPNotFound()
+    base = (ROOM_MEDIA_DIR / code).resolve()
+    target = (base / fname).resolve()
+    if target.parent != base or not target.is_file():
+        raise web.HTTPNotFound()
+    return web.FileResponse(target)
 
 
 async def handle_create_room(request: web.Request) -> web.Response:
@@ -805,7 +1024,7 @@ async def handle_get_recording_file(request: web.Request) -> web.StreamResponse:
     return web.FileResponse(target)
 
 
-async def _process_recording_bg(rec_id: str, webm_path: Path) -> None:
+async def _process_recording_bg(rec_id: str, webm_path: Path, publish_ivoox: bool = False) -> None:
     conv = await asyncio.to_thread(MP.convert_recording_sync, webm_path)
     db = load_db()
     rec = next((r for r in db["recordings"] if r["id"] == rec_id), None)
@@ -816,7 +1035,7 @@ async def _process_recording_bg(rec_id: str, webm_path: Path) -> None:
     rec["convertError"] = conv.get("error")
     rec["status"] = "ready"
     cfg = MP.load_integrations()
-    rec["ivooxPublished"] = bool(conv.get("mp3") and cfg.get("ivoox_auto_feed", False))
+    rec["ivooxPublished"] = bool(conv.get("mp3") and (publish_ivoox or cfg.get("ivoox_auto_feed", False)))
     save_db(db)
 
     mp4_path = MP.RECORDINGS_DIR / rec["mp4"] if rec.get("mp4") else None
@@ -841,6 +1060,7 @@ async def handle_upload_recording(request: web.Request) -> web.Response:
     require_host(request)
     reader = await request.multipart()
     title, room_code, brand, desc = "Recording", "", "alertness", ""
+    publish_ivoox = False
     rec_id = "rec_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + secrets.token_hex(3)
     webm_name = f"{rec_id}.webm"
     webm_path = MP.RECORDINGS_DIR / webm_name
@@ -859,6 +1079,8 @@ async def handle_upload_recording(request: web.Request) -> web.Response:
                 brand = b
         elif part.name == "description":
             desc = (await part.text()).strip()[:2000]
+        elif part.name == "publishIvoox":
+            publish_ivoox = (await part.text()).strip().lower() in ("1", "true", "yes")
         elif part.name == "file":
             with webm_path.open("wb") as fh:
                 while True:
@@ -887,7 +1109,7 @@ async def handle_upload_recording(request: web.Request) -> web.Response:
     db = load_db()
     db["recordings"].insert(0, entry)
     save_db(db)
-    asyncio.create_task(_process_recording_bg(rec_id, webm_path))
+    asyncio.create_task(_process_recording_bg(rec_id, webm_path, publish_ivoox=publish_ivoox))
     return web.json_response({"recording": entry})
 
 
@@ -1067,6 +1289,47 @@ async def handle_ws_stream(request: web.Request) -> web.WebSocketResponse:
         saved = MP.load_integrations() if cookie_host else {}
         targets: list[tuple[str, str]] = []
         active_names: list[str] = []
+        selected_ids = cfg_msg.get("destinations")
+        override_keys = cfg_msg.get("overrideKeys") if isinstance(cfg_msg.get("overrideKeys"), dict) else {}
+        if isinstance(selected_ids, list) and selected_ids:
+            presets_by_id = {p["id"]: p for p in MP.PRESET_DESTINATIONS}
+            customs_by_id = {c["id"]: c for c in saved.get("custom_destinations", [])}
+            for did in selected_ids[:10]:
+                did_s = str(did or "").strip()
+                if did_s in presets_by_id:
+                    p = presets_by_id[did_s]
+                    if p["kind"] not in ("youtube", "facebook"):
+                        continue
+                    kf = p.get("key_field", "")
+                    fkf = p.get("fallback_key_field", "")
+                    key = str(override_keys.get(did_s) or (saved.get(kf) if kf else "") or (saved.get(fkf) if fkf else "") or "").strip()
+                    base_rtmp = str(p.get("rtmp_url") or "").rstrip("/")
+                    if key and base_rtmp:
+                        if not _safe_stream_key(key):
+                            await send_json(ws, {"type": "stream_error", "message": "Invalid stream key format."})
+                            return ws
+                        lbl = p["name_es"] if room.brand == "bh" else p["name_en"]
+                        targets.append((lbl, f"{base_rtmp}/{key}"))
+                        active_names.append(lbl)
+                elif did_s in customs_by_id:
+                    c = customs_by_id[did_s]
+                    plat = str(c.get("platform") or "").lower()
+                    if plat not in ("youtube", "facebook", "rtmp"):
+                        continue
+                    default_base = (
+                        "rtmp://a.rtmp.youtube.com/live2" if plat == "youtube"
+                        else "rtmps://live-api-s.facebook.com:443/rtmp/" if plat == "facebook"
+                        else ""
+                    )
+                    base_rtmp = str(c.get("rtmp_url") or default_base).rstrip("/")
+                    key = str(override_keys.get(did_s) or c.get("stream_key") or "").strip()
+                    if base_rtmp and (key or plat == "rtmp"):
+                        if key and not _safe_stream_key(key):
+                            await send_json(ws, {"type": "stream_error", "message": "Invalid custom stream key."})
+                            return ws
+                        lbl = str(c.get("name") or did_s)
+                        targets.append((lbl, f"{base_rtmp}/{key}" if key else base_rtmp))
+                        active_names.append(lbl)
         if cfg_msg.get("youtube"):
             yk = str(cfg_msg.get("youtubeKey") or saved.get("youtube_stream_key") or "").strip()
             yu = str(saved.get("youtube_rtmp_url") or "rtmp://a.rtmp.youtube.com/live2").rstrip("/")
@@ -1088,7 +1351,7 @@ async def handle_ws_stream(request: web.Request) -> web.WebSocketResponse:
                     return ws
                 targets.append(("RTMP", f"{cu}/{ck}" if ck else cu))
                 active_names.append("Custom RTMP")
-        for _name, _url in targets:  # saved/typed YouTube and Facebook values pass the same check
+        for _name, _url in targets:  # saved/typed YouTube, Facebook & custom values pass the same check
             if not _safe_rtmp_url(_url) or not await asyncio.to_thread(_public_rtmp_host, _url):
                 await send_json(ws, {"type": "stream_error", "message": "Invalid stream address or key."})
                 return ws
@@ -1102,6 +1365,7 @@ async def handle_ws_stream(request: web.Request) -> web.WebSocketResponse:
         await bridge.start()
         room.live_targets = active_names
         await broadcast(room, {"type": "room_updated", "room": room.summary()})
+        await broadcast(room, {"type": "broadcast_notice", "action": "started", "destinations": active_names})
         await send_json(ws, {"type": "stream_started", "targets": active_names})
 
         async for msg in ws:
@@ -1126,9 +1390,12 @@ async def handle_ws_stream(request: web.Request) -> web.WebSocketResponse:
         if bridge:
             await bridge.stop()
         if room and registered:
+            prev_live = list(room.live_targets)
             _STREAMING_ROOMS.discard(room.code)
             room.live_targets = []
             await broadcast(room, {"type": "room_updated", "room": room.summary()})
+            if prev_live:
+                await broadcast(room, {"type": "broadcast_notice", "action": "stopped", "destinations": prev_live})
     return ws
 
 
@@ -1348,7 +1615,18 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 if not peer:
                     continue
                 text = str(data.get("text") or "").strip()[:1500]
-                if not text:
+                media_in = data.get("media")
+                media_clean = None
+                if isinstance(media_in, dict):
+                    kind = str(media_in.get("kind") or "")
+                    durl = str(media_in.get("dataUrl") or "")
+                    # Strict data-URL allowlist & size cap (fits well inside 256 KB WS frame limit)
+                    if kind in ("audio", "video") and len(durl) <= 220_000 and re.match(
+                        r"^data:(?:audio|video)/(?:webm|ogg|mp4)(?:;[A-Za-z0-9.=,\-\s]+)?;base64,[A-Za-z0-9+/=]+$",
+                        durl,
+                    ):
+                        media_clean = {"kind": kind, "dataUrl": durl}
+                if not text and not media_clean:
                     continue
                 to_id = str(data.get("to") or "").strip()
                 target = current_room.peers.get(to_id) if to_id else None
@@ -1368,7 +1646,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     if pol == "public_only" and target and not current_room.is_moderator(target.peer_id):
                         await send_json(ws, {"type": "chat_blocked", "reason": "public_only"})
                         continue
-                entry = {
+                entry: dict[str, Any] = {
                     "id": secrets.token_hex(4),
                     "from": peer.peer_id,
                     "name": peer.name,
@@ -1377,11 +1655,21 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     "text": text,
                     "ts": int(time.time() * 1000),
                 }
+                if media_clean:
+                    entry["media"] = media_clean
                 if target:
                     await send_json(peer.ws, {"type": "chat", "message": entry})
                     if target.peer_id != peer.peer_id:
                         await send_json(target.ws, {"type": "chat", "message": entry})
                 else:
+                    # Keep media-bearing history bounded (max 30 media clips in RAM) to avoid memory growth
+                    if media_clean:
+                        media_count = sum(1 for m in current_room.chat if "media" in m)
+                        if media_count >= 30:
+                            for old_m in current_room.chat:
+                                if "media" in old_m:
+                                    old_m.pop("media", None)
+                                    break
                     current_room.chat.append(entry)
                     if len(current_room.chat) > 200:
                         current_room.chat = current_room.chat[-200:]
@@ -1393,10 +1681,92 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 target = current_room.peers.get(tid)
                 if target and tid != current_room.host_id:
                     current_room.cohost_ids.add(tid)
-                    await send_json(target.ws, {"type": "role_changed", "isHost": False, "isCoHost": True, "by": current_room.peers[peer_id].name})
+                    await send_json(target.ws, {
+                        "type": "role_changed", "isHost": False, "isCoHost": True, "canPresent": True,
+                        "presenterToken": current_room.presenter_token, "slides": current_room.slides,
+                        "by": current_room.peers[peer_id].name,
+                    })
                     await broadcast(current_room, {"type": "peer_state", "peer": target.public_info(current_room)})
                     await broadcast(current_room, {"type": "room_updated", "room": current_room.summary()})
                     await notify_host_waiting(current_room)
+
+            elif mtype == "grant_presenter" and current_room.is_moderator(peer_id):
+                tid = str(data.get("peerId") or "")
+                target = current_room.peers.get(tid)
+                if target:
+                    current_room.presenter_ids.add(tid)
+                    await send_json(target.ws, {
+                        "type": "presenter_role", "canPresent": True,
+                        "presenterToken": current_room.presenter_token, "slides": current_room.slides,
+                        "by": current_room.peers[peer_id].name,
+                    })
+                    await broadcast(current_room, {"type": "peer_state", "peer": target.public_info(current_room)})
+
+            elif mtype == "revoke_presenter" and current_room.is_moderator(peer_id):
+                tid = str(data.get("peerId") or "")
+                target = current_room.peers.get(tid)
+                if target and not current_room.is_moderator(tid):
+                    current_room.presenter_ids.discard(tid)
+                    await send_json(target.ws, {"type": "presenter_role", "canPresent": False, "by": current_room.peers[peer_id].name})
+                    await broadcast(current_room, {"type": "peer_state", "peer": target.public_info(current_room)})
+
+            elif mtype == "present_slide" and current_room.can_present(peer_id):
+                slide = data.get("slide")
+                if slide is None:
+                    current_room.active_slide = None
+                elif isinstance(slide, dict):
+                    kind = str(slide.get("kind") or "image")
+                    url = str(slide.get("url") or "")[:240]
+                    if kind == "image" and url.startswith(f"/api/rooms/{current_room.code}/media/"):
+                        current_room.active_slide = {"id": str(slide.get("id") or ""), "kind": "image", "title": str(slide.get("title") or "")[:100], "url": url}
+                    elif kind == "text":
+                        current_room.active_slide = {
+                            "id": str(slide.get("id") or secrets.token_hex(4)),
+                            "kind": "text",
+                            "title": str(slide.get("title") or "")[:140],
+                            "body": str(slide.get("body") or "")[:3000],
+                            "footer": str(slide.get("footer") or "")[:200],
+                        }
+                    if current_room.wb_open:
+                        current_room.wb_open = False
+                        await broadcast(current_room, {"type": "wb_state", "whiteboard": current_room.wb_state()})
+                await broadcast(current_room, {"type": "present_slide", "slide": current_room.active_slide})
+
+            elif mtype == "stage_overlay" and current_room.can_present(peer_id):
+                mode = str(data.get("mode") or "off")
+                if mode == "off":
+                    current_room.text_overlay = None
+                elif mode in ("lower_third", "fullscreen"):
+                    current_room.text_overlay = {
+                        "mode": mode,
+                        "title": str(data.get("title") or "")[:160],
+                        "body": str(data.get("body") or "")[:2500],
+                    }
+                await broadcast(current_room, {"type": "stage_overlay", "overlay": current_room.text_overlay})
+
+            elif mtype == "stage_audio" and current_room.can_present(peer_id):
+                act = str(data.get("action") or "stop")
+                if act == "stop":
+                    current_room.audio_state = None
+                    await broadcast(current_room, {"type": "stage_audio", "audio": None})
+                elif act == "play":
+                    mode = str(data.get("mode") or "synth")
+                    if mode == "file":
+                        url = str(data.get("url") or "")[:240]
+                        if not url.startswith(f"/api/rooms/{current_room.code}/media/"):
+                            continue
+                        current_room.audio_state = {"action": "play", "mode": "file", "url": url, "title": str(data.get("title") or "")[:120], "ts": int(time.time() * 1000)}
+                    else:
+                        inst = "piano" if str(data.get("instrument") or "") == "piano" else "organ"
+                        current_room.audio_state = {
+                            "action": "play", "mode": "synth", "instrument": inst,
+                            "tuneId": str(data.get("tuneId") or "")[:40],
+                            "notes": str(data.get("notes") or "")[:2500],
+                            "bpm": max(40, min(180, int(data.get("bpm") or 92))),
+                            "title": str(data.get("title") or "")[:120],
+                            "ts": int(time.time() * 1000),
+                        }
+                    await broadcast(current_room, {"type": "stage_audio", "audio": current_room.audio_state})
 
             elif mtype == "remove_cohost" and peer_id == current_room.host_id:
                 tid = str(data.get("peerId") or "")
@@ -1475,6 +1845,11 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 if target and target.peer_id != peer_id:
                     await send_json(target.ws, {"type": "force_mute", "by": current_room.peers[peer_id].name})
 
+            elif mtype == "host_unmute" and current_room.is_moderator(peer_id):
+                target = current_room.peers.get(str(data.get("peerId") or ""))
+                if target and target.peer_id != peer_id:
+                    await send_json(target.ws, {"type": "force_unmute", "by": current_room.peers[peer_id].name})
+
             elif mtype == "host_ask_unmute" and current_room.is_moderator(peer_id):
                 target = current_room.peers.get(str(data.get("peerId") or ""))
                 if target and target.peer_id != peer_id:
@@ -1482,8 +1857,27 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
 
             elif mtype == "host_stop_video" and current_room.is_moderator(peer_id):
                 target = current_room.peers.get(str(data.get("peerId") or ""))
-                if target and target.peer_id != peer_id and target.peer_id != current_room.host_id:
+                if target and target.peer_id != peer_id:
                     await send_json(target.ws, {"type": "force_stop_video", "by": current_room.peers[peer_id].name})
+
+            elif mtype == "host_start_video" and current_room.is_moderator(peer_id):
+                target = current_room.peers.get(str(data.get("peerId") or ""))
+                if target and target.peer_id != peer_id:
+                    await send_json(target.ws, {"type": "force_start_video", "by": current_room.peers[peer_id].name})
+
+            elif mtype == "rec_status" and current_room.is_moderator(peer_id):
+                active = bool(data.get("active"))
+                dests = [str(x).strip()[:80] for x in (data.get("destinations") or []) if str(x).strip()][:10]
+                if active:
+                    current_room.recording_destinations = dests or ["Local Disk"]
+                    await broadcast(current_room, {"type": "room_updated", "room": current_room.summary()})
+                    await broadcast(current_room, {"type": "broadcast_notice", "action": "started", "destinations": current_room.recording_destinations})
+                else:
+                    prev_rec = list(current_room.recording_destinations)
+                    current_room.recording_destinations = []
+                    await broadcast(current_room, {"type": "room_updated", "room": current_room.summary()})
+                    if prev_rec:
+                        await broadcast(current_room, {"type": "broadcast_notice", "action": "stopped", "destinations": prev_rec})
 
             elif mtype == "host_lower_hand" and current_room.is_moderator(peer_id):
                 target = current_room.peers.get(str(data.get("peerId") or ""))
@@ -1646,6 +2040,8 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 current_room.waiting.clear()
                 current_room.chat.clear()
                 current_room.wb_strokes.clear()
+                current_room.recording_destinations.clear()
+                _cleanup_room_media(current_room.code)
                 for p in list(current_room.peers.values()):
                     if p.peer_id != peer_id:
                         await p.ws.close()
@@ -1675,6 +2071,12 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     # Drop in-memory chat and whiteboard immediately when the room empties
                     current_room.chat.clear()
                     current_room.wb_strokes.clear()
+                    current_room.recording_destinations.clear()
+                    current_room.slides.clear()
+                    current_room.active_slide = None
+                    current_room.text_overlay = None
+                    current_room.audio_state = None
+                    _cleanup_room_media(current_room.code)
                     current_room.wb_open = False
                 await broadcast(current_room, {
                     "type": "peer_left", "peerId": peer_id,
@@ -1729,8 +2131,11 @@ def create_app() -> web.Application:
     app.router.add_get("/api/auth/status", handle_auth_status)
     app.router.add_post("/api/auth/login", handle_auth_login)
     app.router.add_post("/api/auth/logout", handle_auth_logout)
+    app.router.add_post("/api/auth/change-password", handle_auth_change_password)
     app.router.add_get("/api/rooms", handle_list_rooms)
     app.router.add_post("/api/rooms", handle_create_room)
+    app.router.add_post("/api/rooms/{code}/slides", handle_upload_room_slide)
+    app.router.add_get("/api/rooms/{code}/media/{filename}", handle_get_room_media)
     app.router.add_get("/api/schedules", handle_get_schedules)
     app.router.add_post("/api/schedules", handle_save_schedule)
     app.router.add_delete("/api/schedules/{sid}", handle_delete_schedule)
@@ -1758,7 +2163,7 @@ async def serve() -> None:
             await web.TCPSite(runner, "::1", HTTP_PORT).start()
         except OSError:
             pass
-    print(f"[meetings v2.2] HTTP  -> http://{BIND_HOST}:{HTTP_PORT}  (auth={ADMIN_PASSWORD_SOURCE}, ffmpeg={MP.find_ffmpeg() or 'missing'})", flush=True)
+    print(f"[meetings v2.3] HTTP  -> http://{BIND_HOST}:{HTTP_PORT}  (auth={ADMIN_PASSWORD_SOURCE}, ffmpeg={MP.find_ffmpeg() or 'missing'})", flush=True)
     print(f"                BH    -> http://localhost:{HTTP_PORT}/?brand=bh", flush=True)
     print(f"                Alert -> http://localhost:{HTTP_PORT}/?brand=alertness", flush=True)
 

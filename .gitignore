@@ -13,6 +13,7 @@ certs/
 # Runtime data, recordings & logs
 meetings_db.json
 recordings/
+room_media/
 *.log
 *.tmp
 
