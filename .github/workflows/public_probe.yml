@@ -1,0 +1,54 @@
+name: Public probe (manual)
+
+# Runs ONLY when started by hand. Checks the public deployment from a GitHub runner's address (outside the host's
+# network): health, guest page, per-address login limit (401 x10 then 429 for THIS runner only), cross-site 403s.
+# It never sends a real password.
+on:
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: "Public base URL"
+        default: "https://meet.alertnessai.com"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Probe
+        env:
+          BASE: ${{ github.event.inputs.base_url }}
+        run: |
+          set -u
+          fail=0
+          check() { if [ "$2" = "$3" ]; then echo "PASS  $1 -> $2"; else echo "FAIL  $1 -> got $2, want $3"; fail=1; fi; }
+          echo "runner public address: $(curl -s -m 10 https://api.ipify.org)"
+          h=$(curl -s -m 20 "$BASE/api/health")
+          echo "health body: $h"
+          check "health status" "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "$BASE/api/health")" 200
+          check "health lanIp is null" "$(echo "$h" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("lanIp"))')" None
+          check "guest page ?brand=bh" "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "$BASE/?brand=bh")" 200
+          check "rooms hidden from guests" "$(curl -s -m 20 "$BASE/api/rooms")" '{"rooms": []}'
+          codes=""
+          for i in $(seq 1 12); do
+            c=$(curl -s -m 20 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+                -H "Origin: $BASE" -d "{\"password\":\"probe-wrong-$i-$RANDOM\"}" "$BASE/api/auth/login")
+            codes="$codes $c"
+          done
+          echo "12 wrong passwords from this runner:$codes"
+          check "wrong password x10 then 429" "$(echo $codes)" "401 401 401 401 401 401 401 401 401 401 429 429"
+          check "forged X-Forwarded-For does not escape the limit" "$(curl -s -m 20 -o /dev/null -w '%{http_code}' \
+                -H 'Content-Type: application/json' -H "Origin: $BASE" -H 'X-Forwarded-For: 203.0.113.9' \
+                -d '{"password":"probe-x"}' "$BASE/api/auth/login")" 429
+          check "cross-site POST" "$(curl -s -m 20 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+                -H 'Origin: https://evil.example' -d '{}' "$BASE/api/integrations")" 403
+          check "cross-site WebSocket" "$(curl -s -m 20 -o /dev/null -w '%{http_code}' -H 'Connection: Upgrade' \
+                -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+                -H 'Origin: https://evil.example' "$BASE/ws")" 403
+          ws=$(curl -s -m 6 -o /dev/null -w '%{http_code}' -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+                -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' -H "Origin: $BASE" "$BASE/ws" || true)
+          check "same-site WebSocket" "$ws" 101
+          exit $fail
