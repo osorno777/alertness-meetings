@@ -756,7 +756,7 @@
     try {
       const r = await fetch(`/api/schedules?brand=${state.brand}`);
       const d = await r.json();
-      state.schedules = d.schedules || [];
+      state.schedules = sortSchedules(d.schedules || []);
       renderSchedules();
     } catch (_) {}
   }
@@ -807,6 +807,22 @@
     toast(okMsg);
   }
 
+  // John 29 Nov: list by weekday, Sunday first (Escuela Dominical, Culto), then Tuesday, then Friday and Saturday;
+  // same day by time. One-date meetings follow, by date.
+  function sortSchedules(list) {
+    const dayKey = (s) => {
+      if (s.recurrence === "once") return 100;
+      if (s.recurrence === "daily") return -1;
+      const days = (s.days || []).map(Number).filter((d) => d >= 0 && d <= 6);
+      return days.length ? Math.min(...days) : 50;
+    };
+    return [...list].sort((a, b) =>
+      (dayKey(a) - dayKey(b)) ||
+      String(a.date || "").localeCompare(String(b.date || "")) ||
+      String(a.time || "").localeCompare(String(b.time || "")) ||
+      String(a.title || "").localeCompare(String(b.title || "")));
+  }
+
   function renderSchedules() {
     const lang = BRANDS[state.brand].lang;
     const mini = $("homeScheduleList");
@@ -817,7 +833,7 @@
       full.innerHTML = empty;
       return;
     }
-    mini.innerHTML = state.schedules.slice(0, 4).map((s) => `
+    mini.innerHTML = state.schedules.slice(0, 8).map((s) => `
       <div class="sched-item">
         <div class="sched-meta">
           <div class="sched-title">${escapeHtml(s.title)}</div>

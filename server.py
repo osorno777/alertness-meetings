@@ -1126,6 +1126,13 @@ async def handle_get_schedules(request: web.Request) -> web.Response:
         if not authed:
             copy_s["passcode"] = ""
         items.append(copy_s)
+    # Sunday first, then the week in order; same day by time; one-date meetings last (John 29 Nov)
+    def _key(s):
+        if s.get("recurrence") == "once":
+            return (100, str(s.get("date") or ""), str(s.get("time") or ""))
+        days = [int(d) for d in (s.get("days") or []) if str(d).isdigit() and 0 <= int(d) <= 6]
+        return (-1 if s.get("recurrence") == "daily" else (min(days) if days else 50), "", str(s.get("time") or ""))
+    items.sort(key=_key)
     return web.json_response({"schedules": items})
 
 
