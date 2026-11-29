@@ -53,8 +53,8 @@ window.VirtualBgEngine = (() => {
           seg = new window.SelfieSegmentation({
             locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation@${MP_VER}/${file}`,
           });
-          // 0 = general model (256x256): a cleaner person outline than the faster landscape model (1)
-          seg.setOptions({ modelSelection: 0 });
+          // 1 = landscape model, built for video calls and fast enough for a smooth picture on an ordinary PC
+          seg.setOptions({ modelSelection: 1 });
           seg.onResults(onSegResults);
           segReady = true;
         }
@@ -130,21 +130,28 @@ window.VirtualBgEngine = (() => {
     return hardCanvas;
   }
 
+  // Smooth video (John 29 Nov: "slow motion"): the picture is drawn on EVERY tick from the live camera frame, cut
+  // out with the most recent hardened mask. The model updates the mask in the background as fast as it can; the
+  // video no longer waits for it. The mask is solid inside (no see-through ghost); only the outline is soft.
+  let lastMask = null;
+
   function onSegResults(results) {
-    if (!ctx || !canvas || mode === "none") return;
+    if (mode === "none") return;
+    lastMask = hardenedMask(results.segmentationMask);
+  }
+
+  function renderFrame() {
+    if (!ctx || !canvas || !srcVideo || srcVideo.readyState < 2) return;
     const w = canvas.width, h = canvas.height;
     const preset = PRESETS.find((p) => p.id === mode) || PRESETS[0];
-    // 1. Person = the EXACT frame the mask was computed from (results.image; the live video has already moved on,
-    //    which drew a second, offset outline), cut out with the hardened mask scaled up smoothly (soft edge only).
     maskCtx.clearRect(0, 0, w, h);
     maskCtx.save();
     maskCtx.imageSmoothingEnabled = true;
     maskCtx.imageSmoothingQuality = "high";
-    maskCtx.drawImage(hardenedMask(results.segmentationMask), 0, 0, w, h);
+    maskCtx.drawImage(lastMask, 0, 0, w, h);
     maskCtx.globalCompositeOperation = "source-in";
-    maskCtx.drawImage(results.image, 0, 0, w, h);
+    maskCtx.drawImage(srcVideo, 0, 0, w, h);
     maskCtx.restore();
-    // 2. Paint sharp HD background on main canvas, then overlay crisp HD foreground
     ctx.clearRect(0, 0, w, h);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
@@ -180,16 +187,14 @@ window.VirtualBgEngine = (() => {
     }
   }
 
-  async function tick() {
-    if (mode === "none" || !srcVideo) return;
-    if (srcVideo.readyState >= 2) {
-      if (segReady && seg && !segBusy) {
-        segBusy = true;
-        try { await seg.send({ image: srcVideo }); } catch (_) { fallbackFrame(); }
-        segBusy = false;
-      } else if (!segReady) {
-        fallbackFrame();
-      }
+  function tick() {
+    if (mode === "none" || !srcVideo || srcVideo.readyState < 2) return;
+    // 1. draw now, at camera speed (fallback oval until the model has produced its first mask)
+    if (lastMask) renderFrame(); else fallbackFrame();
+    // 2. ask the model for a fresh mask in the background, never more than one request at a time
+    if (segReady && seg && !segBusy) {
+      segBusy = true;
+      Promise.resolve().then(() => seg.send({ image: srcVideo })).catch(() => {}).finally(() => { segBusy = false; });
     }
   }
 
@@ -214,6 +219,7 @@ window.VirtualBgEngine = (() => {
     } else {
       bgImg = null;
     }
+    lastMask = null;  // a new camera or background starts clean
     if (!srcVideo) {
       srcVideo = document.createElement("video");
       srcVideo.muted = true;
