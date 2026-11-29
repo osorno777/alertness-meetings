@@ -1965,6 +1965,37 @@
     sendWs({ type: "state", videoOff: state.videoOff });
   }
 
+  // John 29 Nov: after the browser's own "Stop sharing" bar (shown on the SHARED tab) he was left on that page and
+  // thought he had left the meeting. A page may not switch or close tabs by itself, so: try to focus the meeting;
+  // if it is hidden, mark its tab title and offer a notification whose click brings the meeting back.
+  let returnTitleTimer = null;
+  function guideBackToMeeting() {
+    try { window.focus(); } catch (_) {}
+    if (!document.hidden) return;
+    const es = state.brand === "bh";
+    const original = document.title;
+    const mark = es ? "🔴 Volver a la reunión" : "🔴 Back to the meeting";
+    let on = false;
+    clearInterval(returnTitleTimer);
+    returnTitleTimer = setInterval(() => { on = !on; document.title = on ? mark : original; }, 1000);
+    const restore = () => {
+      if (document.hidden) return;
+      clearInterval(returnTitleTimer); returnTitleTimer = null;
+      document.title = original;
+      document.removeEventListener("visibilitychange", restore);
+    };
+    document.addEventListener("visibilitychange", restore);
+    try {
+      if ("Notification" in window && Notification.permission === "granted") {
+        const n = new Notification(es ? "Dejaste de compartir pantalla" : "You stopped sharing", {
+          body: es ? "Toca aquí para volver a la reunión." : "Click here to return to the meeting.",
+          icon: BRANDS[state.brand]?.icon, tag: "meetings-return", requireInteraction: true,
+        });
+        n.onclick = () => { try { window.focus(); } catch (_) {} n.close(); };
+      }
+    } catch (_) {}
+  }
+
   async function toggleScreenShare(forceStop = false) {
     if (state.sharing || forceStop) {
       if (state.screenStream) state.screenStream.getTracks().forEach((t) => t.stop());
@@ -1988,10 +2019,18 @@
       return;
     }
     try {
-      const ds = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+      const ds = await navigator.mediaDevices.getDisplayMedia({
+        video: true, audio: true,
+        selfBrowserSurface: "exclude",  // never offer the meeting tab itself (a mirror tunnel)
+        surfaceSwitching: "include",
+      });
       state.screenStream = ds;
       state.sharing = true;
-      ds.getVideoTracks()[0].onended = () => { if (state.sharing) toggleScreenShare(true); };
+      // The browser's own "Stop sharing" bar ends the track: stop cleanly AND guide the person back to the meeting.
+      ds.getVideoTracks()[0].onended = () => { if (state.sharing) { toggleScreenShare(true); guideBackToMeeting(); } };
+      try {
+        if ("Notification" in window && Notification.permission === "default") Notification.requestPermission().catch(() => {});
+      } catch (_) {}
       sendWs({ type: "screen_share", active: true, streamId: ds.id });
       for (const [remoteId, pc] of state.pcs.entries()) {
         const added = [];
