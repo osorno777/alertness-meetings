@@ -726,8 +726,46 @@ _CAP_JUNK = re.compile(r"(^\W*(thank you for watching|thanks for watching|gracia
                        r"subt[ií]tulos? (realizados|por la comunidad)|amara\.org", re.I)
 
 
+_AI_STATE: dict[str, Any] = {"ok": False, "checked": 0.0}
+
+
 def captions_available() -> bool:
-    return bool(AI_ACCOUNT_ID and AI_TOKEN and CAPTION_DAILY_NEURONS > 0)
+    return bool(AI_ACCOUNT_ID and AI_TOKEN and CAPTION_DAILY_NEURONS > 0 and _AI_STATE["ok"])
+
+
+async def _ai_check_once() -> bool:
+    """Free, read-only call: can this token use Workers AI on this account?"""
+    if not (AI_ACCOUNT_ID and AI_TOKEN):
+        return False
+    url = f"{AI_API_BASE}/accounts/{AI_ACCOUNT_ID}/ai/models/search?per_page=1"
+    try:
+        import aiohttp as _ah
+        async with _ah.ClientSession(timeout=_ah.ClientTimeout(total=10)) as s:
+            async with s.get(url, headers={"Authorization": f"Bearer {AI_TOKEN}", **TURN_UA}) as r:
+                return r.status == 200
+    except Exception:
+        return False
+
+
+async def _ai_check_loop(app: web.Application | None = None) -> None:
+    """Re-check every minute until the token works, then every 10 minutes (a revoked token turns subtitles off)."""
+    while True:
+        ok = await _ai_check_once()
+        if ok != _AI_STATE["ok"]:
+            print(f"[meetings] subtitles {'ON (Workers AI token verified)' if ok else 'OFF (Workers AI token not usable)'}", flush=True)
+        _AI_STATE.update(ok=ok, checked=time.time())
+        await asyncio.sleep(600 if ok else 60)
+
+
+async def _ai_check_start(app: web.Application) -> None:
+    if AI_TOKEN and AI_ACCOUNT_ID:
+        app["ai_check"] = asyncio.create_task(_ai_check_loop())
+
+
+async def _ai_check_stop(app: web.Application) -> None:
+    t = app.get("ai_check")
+    if t:
+        t.cancel()
 
 
 def _cap_lang(v: Any) -> str:
@@ -3175,6 +3213,8 @@ def _csp(request: web.Request) -> str:
 def create_app() -> web.Application:
     # 2 MB for JSON bodies; recording uploads stream through request.multipart() and are not bound by this cap.
     app = web.Application(client_max_size=2 * 1024 * 1024, middlewares=[security_and_cache_middleware])
+    app.on_startup.append(_ai_check_start)
+    app.on_cleanup.append(_ai_check_stop)
     app.on_shutdown.append(_turn_shutdown)
     app.router.add_get("/", handle_index)
     app.router.add_get("/sw.js", handle_sw)

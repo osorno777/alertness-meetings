@@ -13,6 +13,10 @@ import tempfile
 import threading
 
 from aiohttp import web
+
+
+async def _ok_models(request):  # the server's start-up token check (read-only)
+    return web.json_response({"success": True, "result": []})
 from playwright.sync_api import sync_playwright
 
 PW = "ci-page-load-secret-password-2026"
@@ -32,6 +36,7 @@ def fake_ai_thread() -> int:
                 return web.json_response({"result": {"text": "Bienvenidos hermanos", "transcription_info": {"language": "es"}}})
             return web.json_response({"result": {"translated_text": "স্বাগতম ভাইয়েরা" if body.get("target_lang") == "bn" else body["text"]}})
         a = web.Application(client_max_size=8 * 1024 * 1024)
+        a.router.add_get("/accounts/{acc}/ai/models/search", _ok_models)
         a.router.add_post("/accounts/{acc}/ai/run/{model:.+}", run)
         r = web.AppRunner(a); await r.setup()
         s = web.TCPSite(r, "127.0.0.1", 0); await s.start()

@@ -30,6 +30,10 @@ os.environ["MEETINGS_TRUST_PROXY"] = "0"
 import aiohttp  # noqa: E402
 from aiohttp import web  # noqa: E402
 
+
+async def _ok_models(request):  # the server's start-up token check (read-only)
+    return web.json_response({"success": True, "result": []})
+
 import media_pipeline as MP  # noqa: E402
 import server  # noqa: E402
 
@@ -49,6 +53,7 @@ class FakeWorkersAI:
 
     def app(self) -> web.Application:
         a = web.Application(client_max_size=8 * 1024 * 1024)
+        a.router.add_get("/accounts/{acc}/ai/models/search", _ok_models)
         a.router.add_post("/accounts/{acc}/ai/run/{model:.+}", self.run)
         return a
 
@@ -138,6 +143,10 @@ async def run() -> None:
             assert (await john.post(f"{base}/api/auth/login", json={"password": PW})).status == 200
             assert (await john.post(f"{base}/api/integrations", json={"bh_youtube_stream_key": YT_KEY,
                     "custom_rtmp_url": "rtmp://saved.example.org/app", "custom_rtmp_key": CUSTOM_KEY}, headers=BH)).status == 200
+            for _ in range(40):  # the start-up check verifies the token against the (fake) account
+                if server._AI_STATE["ok"]:
+                    break
+                await asyncio.sleep(0.05)
             h = await (await anon.get(f"{base}/api/health", headers=BH)).json()
             assert h["captions"] is True, h
             r1 = await (await john.post(f"{base}/api/rooms", json={"title": "Culto"}, headers=BH)).json()
