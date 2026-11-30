@@ -656,22 +656,30 @@ def turn_release(peer: "Peer | None") -> None:
 
 
 # --- Live subtitles (Cloudflare Workers AI) ----------------------------------------------------------------------
-CAPTION_LANGS = ("en", "es", "it", "pt", "fr", "bn", "hi", "ur", "ml", "ko", "yo", "sw", "ln", "am", "af", "id", "vi", "ar", "fa")
+CAPTION_LANGS = ("en", "es", "it", "pt", "fr", "bn", "hi", "ur", "ml", "ko", "yo", "sw", "ln", "am", "af", "id", "vi", "ar", "fa",
+                 "zh", "ja")
 AI_ACCOUNT_ID = (MP.read_dotenv_val("MEETINGS_AI_ACCOUNT_ID") or MP.read_dotenv_val("CLOUDFLARE_ACCOUNT_ID") or "").strip()
 AI_TOKEN = (MP.read_dotenv_val("MEETINGS_AI_TOKEN") or "").strip()
 AI_API_BASE = (MP.read_dotenv_val("MEETINGS_AI_API_BASE") or "https://api.cloudflare.com/client/v4").strip().rstrip("/")
-AI_STT_MODEL = (MP.read_dotenv_val("MEETINGS_AI_STT_MODEL") or "@cf/openai/whisper-large-v3-turbo").strip()
-AI_MT_MODEL = (MP.read_dotenv_val("MEETINGS_AI_MT_MODEL") or "@cf/meta/llama-4-scout-17b-16e-instruct").strip()
+# John 30 Nov 19:0x: the FASTEST option (Nova-3 speech + Llama 3.3 70B fast translation), measured above
+AI_STT_MODEL = (MP.read_dotenv_val("MEETINGS_AI_STT_MODEL") or "@cf/deepgram/nova-3").strip()
+AI_STT_FALLBACK = (MP.read_dotenv_val("MEETINGS_AI_STT_FALLBACK") or "@cf/openai/whisper-large-v3-turbo").strip()
+NOVA_LANGS = {"en", "es", "fr", "de", "hi", "ru", "pt", "ja", "it", "nl"}  # Nova-3 'multi' (code-switching) languages
+AI_MT_MODEL = (MP.read_dotenv_val("MEETINGS_AI_MT_MODEL") or "@cf/meta/llama-3.3-70b-instruct-fp8-fast").strip()
 CAPTION_LANG_NAMES = {"en": "English", "es": "Spanish", "it": "Italian", "pt": "Portuguese", "fr": "French",
                       "bn": "Bengali", "hi": "Hindi", "ur": "Urdu", "ml": "Malayalam", "ko": "Korean", "yo": "Yoruba",
                       "sw": "Swahili", "ln": "Lingala", "am": "Amharic", "af": "Afrikaans", "id": "Indonesian",
-                      "vi": "Vietnamese", "ar": "Arabic", "fa": "Persian (Farsi)"}
+                      "vi": "Vietnamese", "ar": "Arabic", "fa": "Persian (Farsi)", "zh": "Mandarin Chinese (Simplified)",
+                      "ja": "Japanese"}
 # Cost (Cloudflare price list, 30 Nov): Whisper turbo 46.63 neurons per audio minute; m2m100 31,050 neurons per million
 # tokens in and out. The free pool is 10,000 neurons a day, so the default ceiling stays inside it (USD 0).
 # John 30 Nov: "zero or very low": 20,000 neurons a day at most = the free 10,000 + at most ~USD 0.11 a day
-CAPTION_DAILY_NEURONS = _int_env("MEETINGS_CAPTION_DAILY_NEURONS", 20000)  # all rooms together; 0 = subtitles off
-CAPTION_ROOM_SHARE = 0.6           # one room may use at most 60% of the day's ceiling
-STT_NEURONS_PER_MIN = 46.63
+# John 30 Nov 19:0x "raise the ceiling": 120,000 neurons a day = the free 10,000 + at most ~USD 1.21 a day
+# (USD 0.011 per 1,000). Nova-3 speech ~475 neurons per audio minute: ~3 h of speech a day plus translations.
+CAPTION_DAILY_NEURONS = _int_env("MEETINGS_CAPTION_DAILY_NEURONS", 120000)  # all rooms together; 0 = subtitles off
+CAPTION_ROOM_SHARE = 0.8           # one room may use at most 80% of the day's ceiling
+STT_NEURONS_PER_MIN = 46.63        # Whisper turbo
+NOVA_NEURONS_PER_MIN = 480.0       # Deepgram Nova-3 (61.1 neurons for a 7.7 s phrase, 30 Nov)
 MT_NEURONS_PER_TOKEN = 31050 / 1_000_000
 CAPTION_AUDIO_PER_SEC = 1.2        # audio seconds a person may send per second (speech is ~1.0) ...
 CAPTION_AUDIO_BURST = 20.0         # ... after a burst of 20 s
@@ -802,6 +810,43 @@ async def _ai_run(model: str, payload: dict[str, Any], timeout: float) -> dict[s
         return None
 
 
+async def _ai_run_raw(model: str, query: str, body: bytes, ctype: str, timeout: float) -> dict[str, Any] | None:
+    """Workers AI call with a raw audio body (Deepgram Nova-3 takes the WAV bytes; options in the query)."""
+    url = f"{AI_API_BASE}/accounts/{AI_ACCOUNT_ID}/ai/run/{model}?{query}"
+    try:
+        import aiohttp as _ah
+        async with _ah.ClientSession(timeout=_ah.ClientTimeout(total=timeout)) as s:
+            async with s.post(url, data=body, headers={"Authorization": f"Bearer {AI_TOKEN}", "Content-Type": ctype, **TURN_UA}) as r:
+                if r.status != 200:
+                    print(f"[meetings] subtitles: {model} answered {r.status}", flush=True)
+                    return None
+                d = await r.json(content_type=None)
+        res = d.get("result") if isinstance(d, dict) else None
+        return res if isinstance(res, dict) else None
+    except Exception as exc:
+        print(f"[meetings] subtitles: {model} failed ({type(exc).__name__})", flush=True)
+        return None
+
+
+def _nova_text(res: dict[str, Any]) -> tuple[str, str]:
+    """(transcript, language) from a Nova-3 answer; language = the one most words were in."""
+    try:
+        alt = res["results"]["channels"][0]["alternatives"][0]
+    except Exception:
+        return "", ""
+    text = str(alt.get("transcript") or "")
+    counts: dict[str, int] = {}
+    for w in alt.get("words") or []:
+        lg = _cap_lang(w.get("language")) if isinstance(w, dict) else ""
+        if lg:
+            counts[lg] = counts.get(lg, 0) + 1
+    lang = max(counts, key=counts.get) if counts else ""
+    if not lang:
+        langs = alt.get("languages") or []
+        lang = _cap_lang(langs[0]) if langs else ""
+    return text, lang
+
+
 def _to_wav16k(raw: bytes) -> bytes | None:
     """Any browser phrase (webm/opus, mp4/aac, ogg) -> 16 kHz mono 16-bit WAV; None if ffmpeg fails."""
     ff = MP.find_ffmpeg()
@@ -837,22 +882,39 @@ async def caption_phrase(room: "Room", peer: "Peer", raw: bytes) -> str:
         peer.cap_audio = _Bucket(CAPTION_AUDIO_PER_SEC, CAPTION_AUDIO_BURST)
     if not peer.cap_audio.take(secs):
         return "rate_limited"  # more audio than anyone can speak: never sent to Cloudflare
-    if not _cap_charge(room.code, secs / 60.0 * STT_NEURONS_PER_MIN):
+    use_nova = "nova" in AI_STT_MODEL and (not peer.cap_speak or peer.cap_speak in NOVA_LANGS)
+    stt_est = secs / 60.0 * (NOVA_NEURONS_PER_MIN if use_nova else STT_NEURONS_PER_MIN)
+    if not _cap_charge(room.code, stt_est):
         return "daily_cap"
     async with _CAP_SEM:
         if time.time() - t0 > CAPTION_STALE_SEC:
             return "stale"
 
-        stt_in: dict[str, Any] = {"audio": base64.b64encode(wav).decode("ascii"), "task": "transcribe", "vad_filter": True}
-        if peer.cap_speak:
-            stt_in["language"] = peer.cap_speak
-        res = await _ai_run(AI_STT_MODEL, stt_in, timeout=20)
-        if res is None:
-            _CAP_FAIL["until"] = time.time() + 30
-            return "unavailable"
-        text = re.sub(r"\s+", " ", str(res.get("text") or "")).strip()[:600]
-        info = res.get("transcription_info") if isinstance(res.get("transcription_info"), dict) else {}
-        src = _cap_lang(info.get("language")) or peer.cap_speak or ""
+        t_stt = time.time()
+        res = None
+        if use_nova:
+            q = "punctuate=true&smart_format=true&language=" + (peer.cap_speak or "multi")
+            res = await _ai_run_raw(AI_STT_MODEL, q, wav, "audio/wav", timeout=12)
+            if res is not None:
+                text, src = _nova_text(res)
+                u = res.get("usage") if isinstance(res.get("usage"), dict) else {}
+                if float(u.get("neurons") or 0) > stt_est:
+                    _cap_charge(room.code, float(u["neurons"]) - stt_est, force=True)
+                src = src or peer.cap_speak or ""
+        if res is None:  # Whisper: languages Nova does not know, or Nova failed
+            stt_model = AI_STT_FALLBACK if "nova" in AI_STT_MODEL else AI_STT_MODEL
+            stt_in: dict[str, Any] = {"audio": base64.b64encode(wav).decode("ascii"), "task": "transcribe", "vad_filter": True}
+            if peer.cap_speak:
+                stt_in["language"] = peer.cap_speak
+            res = await _ai_run(stt_model, stt_in, timeout=20)
+            if res is None:
+                _CAP_FAIL["until"] = time.time() + 30
+                return "unavailable"
+            text = str(res.get("text") or "")
+            info = res.get("transcription_info") if isinstance(res.get("transcription_info"), dict) else {}
+            src = _cap_lang(info.get("language")) or peer.cap_speak or ""
+        text = re.sub(r"\s+", " ", text).strip()[:600]
+        stt_ms = int((time.time() - t_stt) * 1000)
         if not text or _CAP_JUNK.match(text):
             return "silence"
         if peer.gone or room.peers.get(peer.peer_id) is not peer:
@@ -860,8 +922,9 @@ async def caption_phrase(room: "Room", peer: "Peer", raw: bytes) -> str:
         targets = sorted({p.cap_read for p in room.peers.values() if p.cap_read and p.cap_read != src})
         tr: dict[str, str] = {}
         llm = "m2m100" not in AI_MT_MODEL
-        # estimate per language: an instruction model measured 3.5-7 neurons per phrase (30 Nov); m2m100 per token
-        est_each = (6.0 + len(text) / 15.0) if llm else ((len(text) / 3.0) * 2.4 + 8) * MT_NEURONS_PER_TOKEN
+        # estimate per language: Llama 3.3 70B fast measured 7.6 (en) - 28 (bn) neurons for a 110-character phrase
+        est_each = (8.0 + len(text) / 5.0) if llm else ((len(text) / 3.0) * 2.4 + 8) * MT_NEURONS_PER_TOKEN
+        t_mt = time.time()
         if targets and not _cap_charge(room.code, len(targets) * est_each):
             targets = []  # over the ceiling: the original line is still shown
         if src and targets:
@@ -889,8 +952,9 @@ async def caption_phrase(room: "Room", peer: "Peer", raw: bytes) -> str:
             extra = spent - len(targets) * est_each  # charge what Cloudflare actually counted
             if extra > 0:
                 _cap_charge(room.code, extra, force=True)
+        mt_ms = int((time.time() - t_mt) * 1000) if tr else 0
     msg = {"type": "caption", "peerId": peer.peer_id, "name": peer.name, "lang": src, "text": text, "tr": tr,
-           "at": int(time.time() * 1000)}
+           "at": int(time.time() * 1000), "ms": int((time.time() - t0) * 1000), "sttMs": stt_ms, "mtMs": mt_ms}
     await asyncio.gather(*[send_json(p.ws, msg) for p in list(room.peers.values()) if p.cap_read], return_exceptions=True)
     return "ok"
 

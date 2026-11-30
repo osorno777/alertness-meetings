@@ -59,8 +59,15 @@ class FakeWorkersAI:
         return a
 
     async def run(self, request: web.Request) -> web.Response:
-        body = await request.json()
         model = request.match_info["model"]
+        if "nova" in model:  # raw WAV body, options in the query
+            raw = await request.read()
+            self.calls.append({"acc": request.match_info["acc"], "model": model, "auth": request.headers.get("Authorization"),
+                               "body": {"bytes": len(raw), "ctype": request.headers.get("Content-Type"), "query": dict(request.query)}})
+            words = [{"word": w, "punctuated_word": w, "language": self.stt_lang} for w in self.stt_text.split()]
+            return web.json_response({"success": True, "result": {"results": {"channels": [{"alternatives": [
+                {"transcript": self.stt_text, "languages": [self.stt_lang], "words": words}]}]}, "usage": {"neurons": 61.0}}})
+        body = await request.json()
         self.calls.append({"acc": request.match_info["acc"], "model": model, "auth": request.headers.get("Authorization"), "body": body})
         if "whisper" in model:
             assert body.get("audio") and body.get("task") == "transcribe"
@@ -140,6 +147,7 @@ async def run() -> None:
         server.AI_API_BASE = f"http://127.0.0.1:{ai_site._server.sockets[0].getsockname()[1]}"
         server.AI_ACCOUNT_ID, server.AI_TOKEN = AI_ACC, AI_TOKEN
         server._CAP_FAIL["until"] = 0.0
+        server.AI_STT_MODEL = "@cf/openai/whisper-large-v3-turbo"  # the Whisper path; Nova-3 is checked further down
         runner = web.AppRunner(server.create_app()); await runner.setup()
         site = web.TCPSite(runner, "127.0.0.1", 0); await site.start()
         port = site._server.sockets[0].getsockname()[1]
@@ -299,6 +307,32 @@ async def run() -> None:
             r = await anon.post(cap_url, data=b"x" * (server.CAPTION_MAX_BYTES + 10), headers={**BH, "X-Peer-Id": jj["peerId"], "X-Cap-Ticket": jj["capTicket"]})
             assert r.status in (413, 429), r.status
             print("[PASS] subtitles: nothing is taken from a muted microphone; oversize audio refused"); n += 1
+
+            # --- John 30 Nov 19:0x: the fastest engine (Nova-3), Whisper only for languages Nova does not know ---------
+            server.AI_STT_MODEL = "@cf/deepgram/nova-3"
+            await j.send_json({"type": "caption_prefs", "speak": ""})
+            await asyncio.sleep(2.2)
+            fake.stt_lang = "es"; fake.stt_text = "Abramos la Biblia"
+            r = await anon.post(cap_url, data=tone, headers={**BH, "X-Peer-Id": jj["peerId"], "X-Cap-Ticket": jj["capTicket"]})
+            assert r.status == 200 and (await r.json())["status"] == "ok", (r.status, await r.text())
+            cn = await recv_until(ph, "caption")
+            nova = [c for c in fake.calls if "nova" in c["model"]]
+            assert len(nova) == 1 and nova[0]["body"]["ctype"] == "audio/wav" and nova[0]["body"]["query"].get("language") == "multi", nova
+            assert nova[0]["body"]["bytes"] > 40000 and cn["lang"] == "es" and cn["text"] == "Abramos la Biblia" and "bn" in cn["tr"], cn
+            assert isinstance(cn.get("ms"), int) and isinstance(cn.get("sttMs"), int), cn
+            print(f"[PASS] fast subtitles: Nova-3 gets the WAV (language=multi), detects ES, translation follows; time sent ({cn['ms']} ms)"); n += 1
+            await j.send_json({"type": "caption_prefs", "speak": "zh"})
+            await asyncio.sleep(2.2)
+            fake.stt_lang = "zh"; fake.stt_text = "弟兄们好"
+            whisper_before = len([c for c in fake.calls if "whisper" in c["model"]])
+            r = await anon.post(cap_url, data=tone, headers={**BH, "X-Peer-Id": jj["peerId"], "X-Cap-Ticket": jj["capTicket"]})
+            assert r.status == 200, (r.status, await r.text())
+            cz = await recv_until(ph, "caption")
+            w = [c for c in fake.calls if "whisper" in c["model"]]
+            assert len(w) == whisper_before + 1 and w[-1]["body"].get("language") == "zh" and len([c for c in fake.calls if "nova" in c["model"]]) == 1
+            assert cz["lang"] == "zh", cz
+            print("[PASS] fast subtitles: a Mandarin speaker goes to Whisper (Nova-3 'multi' has no Chinese)"); n += 1
+            server.AI_STT_MODEL = "@cf/openai/whisper-large-v3-turbo"
 
             server._cap_day_load()
             server._CAP_DAY["n"] = float(server.CAPTION_DAILY_NEURONS)
