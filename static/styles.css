@@ -43,6 +43,8 @@ html[data-brand="bh"] body {
 .hidden { display: none !important; }
 /* Guest lobby (John 29 Nov): only name + entry password + one big button; host fields only for a logged-in host */
 body.guest-lobby .host-only-field:not(.shown-for-guest) { display: none !important; }
+/* John 30 Nov 12:0x: the hymnal request belongs to the BH church site only, not the Alertness meetings */
+html:not([data-brand="bh"]) .bh-only-field { display: none !important; }
 /* John 29 Nov 22:1x: guests were confused by 'Azul Marino' and the device lists: optional, behind one link */
 body.guest-lobby .guest-advanced:not(.shown-for-guest) { display: none !important; }
 body:not(.guest-lobby) .guest-only-field { display: none !important; }

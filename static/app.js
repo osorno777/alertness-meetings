@@ -1209,7 +1209,7 @@
         title: joinCfg.title,
         passcode: joinCfg.passcode,
         sitePassword: currentSitePw(),
-        wantsPresent: Boolean($("chkWantsPresent")?.checked) && !state.hostAuthed,
+        wantsPresent: state.brand === "bh" && Boolean($("chkWantsPresent")?.checked) && !state.hostAuthed,
         waitingRoom: joinCfg.waitingRoom,
         hostToken: joinCfg.hostToken,
         muted: state.muted,
@@ -2680,7 +2680,7 @@
     const blob = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.92));
     if (!blob) return;
     const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, "");
-    await uploadRoomSlides([new File([blob], `himnario_${stamp}.jpg`, { type: "image/jpeg" })]);
+    await uploadRoomSlides([new File([blob], `${state.brand === "bh" ? "himnario" : "page"}_${stamp}.jpg`, { type: "image/jpeg" })]);
   }
 
   async function uploadRoomSlides(files) {
