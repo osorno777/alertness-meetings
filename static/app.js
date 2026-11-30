@@ -7,7 +7,7 @@
       title: "Reuniones Bautistas Históricos",
       sub: "Videoconferencias, Cultos en Vivo y Estudios Bíblicos",
       defaultRoomTitle: "Reunión Bautistas Históricos",
-      icon: "/static/icon-bh-192.png",
+      icon: "/static/icon-bh-192.png?v=2",
       theme: "#0c1726",
     },
     alertness: {
@@ -381,7 +381,7 @@
       el.textContent = "";
       if (b.id === "bh") {
         const im = document.createElement("img");
-        im.src = "/static/icon-bh-192.png"; im.alt = "BH";
+        im.src = "/static/icon-bh-192.png?v=2"; im.alt = "BH";
         el.appendChild(im);
       } else {
         el.textContent = b.crest;

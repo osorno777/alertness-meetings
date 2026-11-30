@@ -982,8 +982,8 @@ async def handle_manifest(request: web.Request) -> web.Response:
             "background_color": "#0c1726",
             "theme_color": "#0c1726",
             "icons": [
-                {"src": "/static/icon-bh-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
-                {"src": "/static/icon-bh-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
+                {"src": "/static/icon-bh-192.png?v=2", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+                {"src": "/static/icon-bh-512.png?v=2", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
             ],
         }
     elif brand == "ab":
