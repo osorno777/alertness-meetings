@@ -38,6 +38,7 @@ GPW = "placeholder-bh-entry"
 AI_TOKEN = "fake-AI-token-DO-NOT-LEAK-5e1d"
 AI_ACC = "fakeacct0001"
 YT_KEY = "yt-SECRET-stream-key-0042"
+CUSTOM_KEY = "custom-SECRET-key-7781"
 
 
 class FakeWorkersAI:
@@ -135,7 +136,8 @@ async def run() -> None:
         jar = lambda: aiohttp.CookieJar(unsafe=True)  # noqa: E731
         async with aiohttp.ClientSession(cookie_jar=jar()) as john, aiohttp.ClientSession() as anon:
             assert (await john.post(f"{base}/api/auth/login", json={"password": PW})).status == 200
-            assert (await john.post(f"{base}/api/integrations", json={"bh_youtube_stream_key": YT_KEY}, headers=BH)).status == 200
+            assert (await john.post(f"{base}/api/integrations", json={"bh_youtube_stream_key": YT_KEY,
+                    "custom_rtmp_url": "rtmp://saved.example.org/app", "custom_rtmp_key": CUSTOM_KEY}, headers=BH)).status == 200
             h = await (await anon.get(f"{base}/api/health", headers=BH)).json()
             assert h["captions"] is True, h
             r1 = await (await john.post(f"{base}/api/rooms", json={"title": "Culto"}, headers=BH)).json()
@@ -186,6 +188,14 @@ async def run() -> None:
             got = await stream_try(anon, wsb, code, vtok)
             server._public_rtmp_host = server._public_rtmp_host_orig
             assert got["type"] == "stream_error" and seen and seen[0].endswith("/" + YT_KEY), (got, seen)
+            seen.clear()
+            server._public_rtmp_host = lambda url: (seen.append(url), False)[1]
+            async with anon.ws_connect(f"{wsb}/ws/stream", headers=BH) as s:
+                await s.send_json({"room": code, "hostToken": vtok, "custom": True, "customUrl": "rtmp://their.example.net/x"})
+                await asyncio.wait_for(s.receive(), 6)
+            server._public_rtmp_host = server._public_rtmp_host_orig
+            assert seen and all(CUSTOM_KEY not in u for u in seen), seen
+            print("[PASS] go live: a SAVED custom key never goes to an address typed by the co-host (review HIGH)"); n += 1
             print("[PASS] go live: a co-host's token streams with the SAVED channel key; a wrong token is refused"); n += 1
 
             form = aiohttp.FormData(); form.add_field("title", "Culto"); form.add_field("roomCode", code)
@@ -226,6 +236,9 @@ async def run() -> None:
             assert c_it == c_bn
             assert await no_message_of(j, "caption"), "someone who does not read subtitles gets none"
             stt = [c for c in fake.calls if "whisper" in c["model"]]
+            import base64 as _b64
+            wav_secs = (len(_b64.b64decode(stt[0]["body"]["audio"])) - 44) / 32000.0
+            assert abs(wav_secs - 1.5) < 0.1, wav_secs
             mt = [c for c in fake.calls if "m2m100" in c["model"]]
             assert len(stt) == 1 and len(mt) == 2 and all(c["auth"] == f"Bearer {AI_TOKEN}" and c["acc"] == AI_ACC for c in fake.calls)
             assert "language" not in stt[0]["body"], "no language given = Whisper detects ES/EN/IT itself"
@@ -242,13 +255,24 @@ async def run() -> None:
             assert c2["lang"] == "it" and set(c2["tr"]) == {"bn"}, c2  # Pamela reads Italian: no translation needed
             print("[PASS] subtitles: 'I speak' is passed on; a reader of the spoken language gets the original"); n += 1
 
-            fake.stt_text = "Gracias."
+            fake.stt_text = "Subtítulos realizados por la comunidad de Amara.org"
             calls_before = len(fake.calls)
             await asyncio.sleep(2.1)
             r = await anon.post(cap_url, data=tone, headers={**BH, "X-Peer-Id": jj["peerId"], "X-Cap-Ticket": jj["capTicket"]})
             assert (await r.json())["status"] == "silence" and len(fake.calls) == calls_before + 1
             assert await no_message_of(ph, "caption")
-            print("[PASS] subtitles: Whisper's inventions on silence ('Gracias.') are never shown or translated"); n += 1
+            print("[PASS] subtitles: Whisper's inventions on silence ('...Amara.org') are never shown or translated"); n += 1
+
+            await asyncio.sleep(2.1)
+            fake.stt_text = "Fratelli"
+            long_tone = wav_tone(9.5)  # ~300 KB: the WHOLE phrase must reach Whisper (review HIGH: truncated reads)
+            r = await anon.post(cap_url, data=long_tone, headers={**BH, "X-Peer-Id": jj["peerId"], "X-Cap-Ticket": jj["capTicket"]})
+            assert r.status == 200, (r.status, await r.text())
+            last = [c for c in fake.calls if "whisper" in c["model"]][-1]
+            got_secs = (len(_b64.b64decode(last["body"]["audio"])) - 44) / 32000.0
+            assert abs(got_secs - 9.5) < 0.15, got_secs
+            await recv_until(ph, "caption")
+            print(f"[PASS] subtitles: a {len(long_tone) // 1024} KB phrase reaches Whisper whole ({got_secs:.2f} s)"); n += 1
 
             await j.send_json({"type": "state", "muted": True})
             await asyncio.sleep(0.2)
@@ -260,12 +284,16 @@ async def run() -> None:
             assert r.status in (413, 429), r.status
             print("[PASS] subtitles: nothing is taken from a muted microphone; oversize audio refused"); n += 1
 
-            server._CAP_DAY.update(day=__import__("time").strftime("%Y-%m-%d", __import__("time").gmtime()), sec=server.CAPTION_DAILY_MAX_MIN * 60)
+            server._cap_day_load()
+            server._CAP_DAY["n"] = float(server.CAPTION_DAILY_NEURONS)
             calls_before = len(fake.calls)
             await asyncio.sleep(2.1)
             r = await anon.post(cap_url, data=tone, headers={**BH, "X-Peer-Id": phj["peerId"], "X-Cap-Ticket": phj["capTicket"]})
             assert r.status == 429 and (await r.json())["status"] == "daily_cap" and len(fake.calls) == calls_before
-            server._CAP_DAY["sec"] = 0.0
+            server._CAP_DAY["n"] = 0.0
+            server._CAP_DAY["rooms"] = {}
+            usage = server._cap_usage_file()
+            assert usage.is_file() and usage.parent == server.DB_FILE.parent, usage  # survives a restart
             print("[PASS] subtitles: past the daily ceiling nothing goes to Cloudflare (cost bounded)"); n += 1
 
             # --- 2. host leaves: first co-host takes the seat ---------------------------------------------------
@@ -286,9 +314,15 @@ async def run() -> None:
             # co-host may end for all
             await p.send_json({"type": "make_cohost", "peerId": phj["peerId"]})
             await recv_until(ph, "role_changed")
+            ph_tok = server.ROOMS[code].mod_token
             await ph.send_json({"type": "host_end"})
             await recv_until(p, "meeting_ended")
             assert code not in server.ROOMS
+            form3 = aiohttp.FormData(); form3.add_field("title", "Culto"); form3.add_field("roomCode", "other-room")
+            form3.add_field("file", bytes([0x1A, 0x45, 0xDF, 0xA3]) + b"0" * 2000, filename="r.webm", content_type="video/webm")
+            up3 = await anon.post(f"{base}/api/recordings", data=form3, headers={**BH, "X-Room-Code": code, "X-Mod-Token": ph_tok})
+            assert up3.status == 200 and (await up3.json())["recording"]["roomCode"] == code, (up3.status, await up3.text())
+            print("[PASS] recordings: the recording still uploads after 'end for all' (token kept 15 min, room from the token)"); n += 1
             print("[PASS] co-host ends the meeting for all"); n += 1
             for w in (v, p, ph):
                 await w.close()

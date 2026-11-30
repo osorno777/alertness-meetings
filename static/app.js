@@ -1319,11 +1319,18 @@
         if (state.autoRecordNext && isModerator()) {
           state.autoRecordNext = false;
           // BH (John 29 Nov): iVoox + local recording on by default, like the Go Live modal's BH defaults.
-          const recDefaults = state.brand === "bh" ? ["Bautistas Históricos — iVoox", "Disco local"] : ["Local Disk"];
-          setTimeout(() => startRecording({ publishIvoox: state.brand === "bh", destLabels: recDefaults }), 800);
+          // John 30 Nov: publish to iVoox ONLY when it is ticked in the Go Live window; the automatic recording keeps
+          // the MP4 + MP3 in Grabaciones (a host can still publish it there)
+          const recDefaults = state.brand === "bh" ? ["Disco local"] : ["Local Disk"];
+          setTimeout(() => startRecording({ publishIvoox: false, destLabels: recDefaults }), 800);
         }
         sendWs({ type: "caption_prefs", read: state.capRead, speak: state.capSpeak });
         capUpdateUI();
+        if (state.captions && state.captions.active) {
+          setTimeout(() => toast(state.brand === "bh" || state.capRead === "es"
+            ? "💬 Subtítulos automáticos activos: lo que se dice se transcribe (Cloudflare)."
+            : "💬 Live subtitles are on: what is said is transcribed automatically (Cloudflare).", 6000), 1500);
+        }
         if (state.openLiveAfterJoin && isModerator()) {
           state.openLiveAfterJoin = false;
           setTimeout(() => openLiveDestinationsModal(), 400);
@@ -1537,6 +1544,7 @@
         if (msg.hostToken) state.hostToken = msg.hostToken;
         if (msg.modToken) state.modToken = msg.modToken;
         if (!msg.isHost && !msg.isCoHost) state.modToken = null;
+        if (!msg.isHost) state.hostToken = null;  // a handed-over or reclaimed seat: that token is dead
         if (msg.presenterToken) state.presenterToken = msg.presenterToken;
         if (Array.isArray(msg.slides)) { state.slides = msg.slides; renderSlideDeck(); }
         updateHostUI();
@@ -2384,6 +2392,12 @@
     state.recPaused = false;
     state.recChunks = [];
     state.recPublishIvoox = Boolean(opts.publishIvoox);
+    // snapshot NOW: when the recorder stops (leaving, meeting ended) the room and the token may be gone (review a0b4268)
+    state.recMeta = {
+      code: state.room ? state.room.code : "",
+      token: state.modToken || state.hostToken || "",
+      title: (state.recTitle || "").trim() || (state.room ? state.room.title : BRANDS[state.brand].defaultRoomTitle),
+    };
     const defaultLbl = state.brand === "bh" ? "Disco local" : "Local Disk";
     state.recDestLabels = (opts.destLabels && opts.destLabels.length) ? opts.destLabels.slice() : [defaultLbl];
     const stream = buildCompositeBroadcastStream();
@@ -2394,7 +2408,7 @@
     mr.onstop = async () => {
       const blob = new Blob(state.recChunks, { type: "video/webm" });
       state.recChunks = [];
-      if (blob.size > 1000) await uploadRecordingBlob(blob, state.recPublishIvoox);
+      if (blob.size > 1000) await uploadRecordingBlob(blob, state.recPublishIvoox, state.recMeta);
     };
     mr.start(1000);
     state.recStartTs = Date.now();
@@ -2424,23 +2438,24 @@
     updateCallLabels();
   }
 
-  async function uploadRecordingBlob(blob, publishIvoox = false) {
+  async function uploadRecordingBlob(blob, publishIvoox = false, meta = null) {
     toast(state.brand === "bh" ? "Guardando y convirtiendo a MP4 + MP3…" : "Saving & converting to MP4 + MP3…", 5000);
+    const m = meta || { code: state.room ? state.room.code : "", token: state.modToken || state.hostToken || "",
+                        title: state.room ? state.room.title : BRANDS[state.brand].defaultRoomTitle };
     const fd = new FormData();
-    fd.append("title", state.room ? state.room.title : BRANDS[state.brand].defaultRoomTitle);
-    fd.append("roomCode", state.room ? state.room.code : "meeting");
+    fd.append("title", m.title);
+    fd.append("roomCode", m.code || "meeting");
     fd.append("brand", state.brand);
     if (publishIvoox) fd.append("publishIvoox", "1");
     fd.append("file", blob, "recording.webm");
     try {
       const hdrs = {};
-      if (state.room && (state.modToken || state.hostToken)) {
-        hdrs["X-Room-Code"] = state.room.code;
-        hdrs["X-Mod-Token"] = state.modToken || state.hostToken;
-      }
+      if (m.code && m.token) { hdrs["X-Room-Code"] = m.code; hdrs["X-Mod-Token"] = m.token; }
       const r = await fetch("/api/recordings", { method: "POST", body: fd, headers: hdrs });
       if (r.ok) toast(state.brand === "bh" ? "✅ Grabación guardada en pestaña Grabaciones (MP4 + MP3)." : "✅ Saved in Recordings tab (MP4 + MP3).", 4500);
+      else throw new Error("upload " + r.status);  // never lose a service: save it on this device instead
     } catch (_) {
+      toast(state.brand === "bh" ? "⚠ No se pudo subir: la grabación se descargó en este equipo." : "⚠ Upload failed: the recording was downloaded to this device.", 7000);
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
       a.download = `recording-${Date.now()}.webm`;
@@ -2647,7 +2662,7 @@
 
   async function loadLiveView() {
     // a co-host (or a host without the login) sees the saved channels and whether a key is saved, never a key
-    if (!state.room || !(state.modToken || state.hostToken)) return null;
+    if (!state.room || !(state.modToken || state.hostToken)) return null;  // (modToken first below)
     try {
       const r = await fetch(`/api/rooms/${encodeURIComponent(state.room.code)}/live_view`,
         { headers: { "X-Mod-Token": state.modToken || state.hostToken } });
@@ -2721,6 +2736,8 @@
       $("liveModalStatus").textContent = state.brand === "bh" ? "Marca al menos un destino." : "Select at least one destination.";
       return;
     }
+    const epT = $("inpEpTitle").value.trim(), epP = $("inpEpPassage").value.trim();
+    state.recTitle = epT ? (epP ? `${epT} - ${epP}` : epT) : "";  // BH iVoox format: "Título - Pasaje"
     const wantLocal = chks.some((c) => c.dataset.destKind === "local");
     const wantIvoox = chks.some((c) => c.dataset.destKind === "ivoox");
     const rtmpChks = chks.filter((c) => c.dataset.destKind !== "local" && c.dataset.destKind !== "ivoox");
@@ -2749,7 +2766,7 @@
     lws.onopen = () => {
       lws.send(JSON.stringify({
         room: state.room.code,
-        hostToken: state.hostToken || state.modToken,
+        hostToken: state.modToken || state.hostToken,
         destinations,
         overrideKeys,
       }));

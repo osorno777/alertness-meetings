@@ -756,3 +756,5 @@ html[data-brand="bh"] .clock-card { background: linear-gradient(135deg, #2b2616,
   .caption-line { font-size: .98rem; padding: 5px 9px; }
   .caption-bar { bottom: 8px; width: 96%; }
 }
+.ep-title-row { display: grid; grid-template-columns: 3fr 2fr; gap: 10px; margin-bottom: 10px; }
+@media (max-width: 700px) { .ep-title-row { grid-template-columns: 1fr; gap: 4px; } }

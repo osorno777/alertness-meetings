@@ -662,21 +662,72 @@ AI_TOKEN = (MP.read_dotenv_val("MEETINGS_AI_TOKEN") or "").strip()
 AI_API_BASE = (MP.read_dotenv_val("MEETINGS_AI_API_BASE") or "https://api.cloudflare.com/client/v4").strip().rstrip("/")
 AI_STT_MODEL = (MP.read_dotenv_val("MEETINGS_AI_STT_MODEL") or "@cf/openai/whisper-large-v3-turbo").strip()
 AI_MT_MODEL = (MP.read_dotenv_val("MEETINGS_AI_MT_MODEL") or "@cf/meta/m2m100-1.2b").strip()
-CAPTION_DAILY_MAX_MIN = _int_env("MEETINGS_CAPTION_DAILY_MAX_MIN", 240)  # all rooms together; 0 = subtitles off
+# Cost (Cloudflare price list, 30 Nov): Whisper turbo 46.63 neurons per audio minute; m2m100 31,050 neurons per million
+# tokens in and out. The free pool is 10,000 neurons a day, so the default ceiling stays inside it (USD 0).
+CAPTION_DAILY_NEURONS = _int_env("MEETINGS_CAPTION_DAILY_NEURONS", 9000)  # all rooms together; 0 = subtitles off
+CAPTION_ROOM_SHARE = 0.6           # one room may use at most 60% of the day's ceiling
+STT_NEURONS_PER_MIN = 46.63
+MT_NEURONS_PER_TOKEN = 31050 / 1_000_000
+CAPTION_AUDIO_PER_SEC = 1.2        # audio seconds a person may send per second (speech is ~1.0) ...
+CAPTION_AUDIO_BURST = 20.0         # ... after a burst of 20 s
+CAPTION_STALE_SEC = 8.0            # a phrase that waited longer is dropped (it would show far too late)
+CAPTION_MAX_WAITING = 8
+_CAP_FF_SEM = asyncio.Semaphore(2)  # at most 2 ffmpeg conversions at once
+_CAP_WAITING = {"n": 0}
 CAPTION_MAX_BYTES = 600 * 1024     # one spoken phrase (<= 15 s) as compressed audio
 CAPTION_MAX_SEC = 16.0
 CAPTION_PER_SEC = 1.0 / 2.0        # audio posts per person: one every 2 s on average ...
 CAPTION_BURST = 4.0                # ... after a burst of 4
-_CAP_DAY: dict[str, Any] = {"day": "", "sec": 0.0, "warned": False}
+_CAP_DAY: dict[str, Any] = {"day": "", "n": 0.0, "rooms": {}, "warned": False}
+
+
+def _cap_usage_file() -> Path:
+    return DB_FILE.parent / "captions_usage.json"
+
+
+def _cap_day_load() -> None:
+    """Today's spend, also after a restart (the counter lives on disk)."""
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    if _CAP_DAY["day"] == today:
+        return
+    _CAP_DAY.update(day=today, n=0.0, rooms={}, warned=False)
+    try:
+        d = json.loads(_cap_usage_file().read_text(encoding="utf-8"))
+        if isinstance(d, dict) and d.get("day") == today:
+            _CAP_DAY["n"] = float(d.get("n") or 0.0)
+            _CAP_DAY["rooms"] = {str(k): float(v) for k, v in (d.get("rooms") or {}).items()}
+    except Exception:
+        pass
+
+
+def _cap_charge(code: str, neurons: float) -> bool:
+    """Charge an estimate BEFORE a call; False (nothing charged) if it would pass the day's or the room's ceiling."""
+    _cap_day_load()
+    room_n = _CAP_DAY["rooms"].get(code, 0.0)
+    if _CAP_DAY["n"] + neurons > CAPTION_DAILY_NEURONS or room_n + neurons > CAPTION_DAILY_NEURONS * CAPTION_ROOM_SHARE:
+        if not _CAP_DAY["warned"]:
+            _CAP_DAY["warned"] = True
+            print(f"[meetings] subtitles ceiling reached ({CAPTION_DAILY_NEURONS} neurons/day); off until 00:00 UTC", flush=True)
+        return False
+    _CAP_DAY["n"] += neurons
+    _CAP_DAY["rooms"][code] = room_n + neurons
+    try:
+        f = _cap_usage_file()
+        tmp = f.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"day": _CAP_DAY["day"], "n": round(_CAP_DAY["n"], 2), "rooms": _CAP_DAY["rooms"]}), encoding="utf-8")
+        os.replace(tmp, f)
+    except Exception:
+        pass
+    return True
 _CAP_SEM = asyncio.Semaphore(3)    # at most 3 phrases with Cloudflare at once
 _CAP_FAIL: dict[str, float] = {"until": 0.0}
 # Whisper's well-known inventions on silence or music (never shown)
-_CAP_JUNK = re.compile(r"^\W*(thank(s| you)( for watching)?|gracias( por ver)?|subt[ií]tulos? (realizados|por)|amara\.org|"
-                       r"\.\.\.|you|bye|ciao|grazie)\W*$", re.I)
+_CAP_JUNK = re.compile(r"(^\W*(thank you for watching|thanks for watching|gracias por ver( el video)?|\.\.\.)\W*$)|"
+                       r"subt[ií]tulos? (realizados|por la comunidad)|amara\.org", re.I)
 
 
 def captions_available() -> bool:
-    return bool(AI_ACCOUNT_ID and AI_TOKEN and CAPTION_DAILY_MAX_MIN > 0)
+    return bool(AI_ACCOUNT_ID and AI_TOKEN and CAPTION_DAILY_NEURONS > 0)
 
 
 def _cap_lang(v: Any) -> str:
@@ -725,24 +776,29 @@ def _to_wav16k(raw: bytes) -> bytes | None:
 async def caption_phrase(room: "Room", peer: "Peer", raw: bytes) -> str:
     """Transcribe one phrase, translate it into every language someone in the room reads, send it to the readers.
     Returns a short status for the HTTP answer."""
-    today = time.strftime("%Y-%m-%d", time.gmtime())
-    if _CAP_DAY["day"] != today:
-        _CAP_DAY.update(day=today, sec=0.0, warned=False)
-    if _CAP_DAY["sec"] >= CAPTION_DAILY_MAX_MIN * 60:
-        if not _CAP_DAY["warned"]:
-            _CAP_DAY["warned"] = True
-            print(f"[meetings] subtitles daily ceiling reached ({CAPTION_DAILY_MAX_MIN} min); off until 00:00 UTC", flush=True)
+    t0 = time.time()
+    _cap_day_load()
+    if _CAP_DAY["n"] >= CAPTION_DAILY_NEURONS or _CAP_DAY["rooms"].get(room.code, 0.0) >= CAPTION_DAILY_NEURONS * CAPTION_ROOM_SHARE:
         return "daily_cap"
     if time.time() < _CAP_FAIL["until"]:
         return "unavailable"
-    wav = await asyncio.to_thread(_to_wav16k, raw)
+    async with _CAP_FF_SEM:
+        wav = await asyncio.to_thread(_to_wav16k, raw)
     if not wav:
         return "bad_audio"
     secs = (len(wav) - 44) / 32000.0
     if secs < 0.4:
         return "too_short"
-    _CAP_DAY["sec"] += secs  # counted before the call: a failing call still cannot loop past the ceiling
+    if peer.cap_audio is None:
+        peer.cap_audio = _Bucket(CAPTION_AUDIO_PER_SEC, CAPTION_AUDIO_BURST)
+    if not peer.cap_audio.take(secs):
+        return "rate_limited"  # more audio than anyone can speak: never sent to Cloudflare
+    if not _cap_charge(room.code, secs / 60.0 * STT_NEURONS_PER_MIN):
+        return "daily_cap"
     async with _CAP_SEM:
+        if time.time() - t0 > CAPTION_STALE_SEC:
+            return "stale"
+
         stt_in: dict[str, Any] = {"audio": base64.b64encode(wav).decode("ascii"), "task": "transcribe", "vad_filter": True}
         if peer.cap_speak:
             stt_in["language"] = peer.cap_speak
@@ -759,6 +815,9 @@ async def caption_phrase(room: "Room", peer: "Peer", raw: bytes) -> str:
             return "left"
         targets = sorted({p.cap_read for p in room.peers.values() if p.cap_read and p.cap_read != src})
         tr: dict[str, str] = {}
+        est_tokens = (len(text) / 3.0) * 2.4 + 8  # text in + translation out, generous for non-Latin scripts
+        if targets and not _cap_charge(room.code, len(targets) * est_tokens * MT_NEURONS_PER_TOKEN):
+            targets = []  # over the ceiling: the original line is still shown
         if src and targets:
             outs = await asyncio.gather(*[_ai_run(AI_MT_MODEL, {"text": text, "source_lang": src, "target_lang": t}, timeout=15)
                                           for t in targets])
@@ -788,11 +847,23 @@ async def handle_caption_audio(request: web.Request) -> web.Response:
         return web.json_response({"error": "rate_limited"}, status=429)
     if (request.content_length or 0) > CAPTION_MAX_BYTES:
         return web.json_response({"error": "too_big"}, status=413)
-    raw = await request.content.read(CAPTION_MAX_BYTES + 1)
+    if _CAP_WAITING["n"] >= CAPTION_MAX_WAITING:
+        return web.json_response({"error": "busy"}, status=503)
+    try:  # the WHOLE body (content.read(n) returns only what is buffered: review a0b4268, HIGH)
+        raw = await asyncio.wait_for(request.read(), timeout=20)
+    except asyncio.TimeoutError:
+        return web.json_response({"error": "timeout"}, status=408)
+    except web.HTTPRequestEntityTooLarge:
+        return web.json_response({"error": "too_big"}, status=413)
     if len(raw) > CAPTION_MAX_BYTES:
         return web.json_response({"error": "too_big"}, status=413)
-    status = await caption_phrase(room, peer, raw)
-    return web.json_response({"status": status}, status=429 if status == "daily_cap" else 200)
+    _CAP_WAITING["n"] += 1
+    try:
+        status = await caption_phrase(room, peer, raw)
+    finally:
+        _CAP_WAITING["n"] -= 1
+    code = 429 if status in ("daily_cap", "rate_limited") else 200
+    return web.json_response({"status": status}, status=code)
 
 
 def main_room(brand: str) -> str:
@@ -972,6 +1043,7 @@ class Peer:
     cap_speak: str = ""          # language this person speaks ("" = detect it)
     cap_ticket: str = field(default_factory=lambda: secrets.token_urlsafe(18))  # authorises this person's audio posts
     cap_bucket: Any = None
+    cap_audio: Any = None
 
     def public_info(self, room: Room) -> dict[str, Any]:
         return {
@@ -1336,9 +1408,27 @@ async def _rotate_presenter_token(room: Room) -> None:
             await send_json(p.ws, {"type": "presenter_token", "presenterToken": room.presenter_token})
 
 
+_STREAM_TOKENS: dict[str, tuple[Any, str]] = {}     # room code -> (stream socket, token it was opened with)
+_RETIRED_MOD: dict[str, list[tuple[str, float]]] = {}  # room code -> [(old token, valid until)]: recording upload only
+RETIRED_MOD_SECS = 900  # a recording finishes uploading after its owner left or the meeting ended
+
+
+def _retire_mod_tokens(code: str, *toks: str) -> None:
+    now = time.time()
+    keep = [(t, u) for t, u in _RETIRED_MOD.get(code, []) if u > now]
+    keep += [(t, now + RETIRED_MOD_SECS) for t in toks if t]
+    _RETIRED_MOD[code] = keep[-20:]
+
+
 async def _rotate_mod_token(room: Room) -> None:
     """New moderator token whenever someone stops being host/co-host (removed, left); only the people who still
-    moderate receive it."""
+    moderate receive it. A live stream opened with the old token stops (review a0b4268)."""
+    old = room.mod_token
+    _retire_mod_tokens(room.code, old)
+    st = _STREAM_TOKENS.get(room.code)
+    if st and secrets.compare_digest(_b(st[1]), _b(old)):
+        t = asyncio.get_running_loop().create_task(st[0].close(code=1008, message=b"moderator token retired"))
+        _CLOSE_TASKS.add(t); t.add_done_callback(_CLOSE_TASKS.discard)
     room.mod_token = secrets.token_urlsafe(18)
     for pid, p in list(room.peers.items()):
         if room.is_moderator(pid):
@@ -1353,11 +1443,23 @@ def _mod_token_ok(room: Room | None, tok: str) -> bool:
 
 
 def _host_or_moderator(request: web.Request) -> bool:
-    """Logged-in host, or a host/co-host of a running room (headers X-Room-Code + X-Mod-Token)."""
+    """Recording upload: logged-in host, or a host/co-host of the room (headers X-Room-Code + X-Mod-Token), including
+    a token retired in the last 15 minutes (the recorder uploads after its owner left or the meeting ended)."""
     if is_host_authenticated(request):
         return True
-    room = ROOMS.get(clean_code(request.headers.get("X-Room-Code", "")))
-    return _mod_token_ok(room, request.headers.get("X-Mod-Token", "").strip())
+    code = clean_code(request.headers.get("X-Room-Code", ""))
+    tok = request.headers.get("X-Mod-Token", "").strip()
+    if not tok:
+        return False
+    if _mod_token_ok(ROOMS.get(code), tok):
+        return True
+    now = time.time()
+    return any(u > now and secrets.compare_digest(_b(tok), _b(t)) for t, u in _RETIRED_MOD.get(code, []))
+
+
+def _scrub_rtmp(s: Any) -> str:
+    """ffmpeg prints the full rtmp://host/app/KEY in its errors: never send that to a browser."""
+    return re.sub(r"rtmps?://\S+", "rtmp://…", str(s or ""))[:240]
 
 
 def _presenter_authorized(request: web.Request, room: Room) -> bool:
@@ -1757,7 +1859,7 @@ async def handle_room_live_view(request: web.Request) -> web.Response:
     keep = ("id", "kind", "name_es", "name_en", "url", "default_brands", "key_set")
     return web.json_response({
         "presets": [{k: p.get(k) for k in keep if k in p} for p in view.get("presets", [])],
-        "custom_destinations": [{k: c.get(k) for k in ("id", "platform", "name", "url", "stream_key_set", "stream_key_masked")}
+        "custom_destinations": [{k: c.get(k) for k in ("id", "platform", "name", "url", "stream_key_set")}
                                 for c in view.get("custom_destinations", [])],
     })
 
@@ -1792,7 +1894,8 @@ async def handle_get_recording_file(request: web.Request) -> web.StreamResponse:
 
 
 async def _process_recording_bg(rec_id: str, webm_path: Path, publish_ivoox: bool = False) -> None:
-    conv = await asyncio.to_thread(MP.convert_recording_sync, webm_path)
+    async with _REC_CONV_SEM:
+        conv = await asyncio.to_thread(MP.convert_recording_sync, webm_path)
     db = load_db()
     rec = next((r for r in db["recordings"] if r["id"] == rec_id), None)
     if not rec:
@@ -1823,8 +1926,13 @@ async def _process_recording_bg(rec_id: str, webm_path: Path, publish_ivoox: boo
                 save_db(db)
 
 
+REC_TOKEN_MAX_BYTES = 3 * 1024 ** 3   # a two-hour service in WebM is ~2.2 GB
+_REC_CONV_SEM = asyncio.Semaphore(1)  # one MP4/MP3 conversion at a time (the box runs near its memory limit)
+
+
 async def handle_upload_recording(request: web.Request) -> web.Response:
-    if not _host_or_moderator(request):
+    by_token = not is_host_authenticated(request)
+    if by_token and not _host_or_moderator(request):
         require_host(request)
     reader = await request.multipart()
     title, room_code, brand, desc = "Recording", "", "alertness", ""
@@ -1857,8 +1965,14 @@ async def handle_upload_recording(request: web.Request) -> web.Response:
                         break
                     fh.write(chunk)
                     size += len(chunk)
+                    if by_token and size > REC_TOKEN_MAX_BYTES:
+                        fh.close()
+                        webm_path.unlink(missing_ok=True)
+                        return web.json_response({"error": "recording too large"}, status=413)
     if size == 0:
         return web.json_response({"error": "empty recording"}, status=400)
+    if by_token:
+        room_code = clean_code(request.headers.get("X-Room-Code", "")) or room_code  # the room the token belongs to
     entry = {
         "id": rec_id,
         "title": title,
@@ -2050,6 +2164,7 @@ async def handle_ws_stream(request: web.Request) -> web.WebSocketResponse:
         if room.code in _STREAMING_ROOMS:
             await send_json(ws, {"type": "stream_error", "message": "This meeting is already streaming."})
             return ws
+        stream_tok = htok
 
         saved = MP.load_integrations()  # host token or co-host token checked above (John 30 Nov: co-hosts go live too)
         targets: list[tuple[str, str]] = []
@@ -2112,8 +2227,10 @@ async def handle_ws_stream(request: web.Request) -> web.WebSocketResponse:
                 targets.append(("Facebook Live", f"{fu}/{fk}"))
                 active_names.append("Facebook Live")
         if cfg_msg.get("custom"):
-            ck = str(cfg_msg.get("customKey") or saved.get("custom_rtmp_key") or "").strip()
-            cu = str(cfg_msg.get("customUrl") or saved.get("custom_rtmp_url") or "").rstrip("/")
+            saved_cu = str(saved.get("custom_rtmp_url") or "").rstrip("/")
+            cu = str(cfg_msg.get("customUrl") or saved_cu).rstrip("/")
+            # a SAVED key goes only to the SAVED address (cold review a0b4268, HIGH: a co-host could aim it elsewhere)
+            ck = str(cfg_msg.get("customKey") or (saved.get("custom_rtmp_key") if cu == saved_cu else "") or "").strip()
             if cu:
                 if not _safe_rtmp_url(cu) or (ck and not _safe_stream_key(ck)):
                     await send_json(ws, {"type": "stream_error", "message": "Custom target must be an rtmp:// or rtmps:// address."})
@@ -2129,6 +2246,7 @@ async def handle_ws_stream(request: web.Request) -> web.WebSocketResponse:
             return ws
 
         _STREAMING_ROOMS.add(room.code)
+        _STREAM_TOKENS[room.code] = (ws, stream_tok)
         registered = True
         bridge = MP.LiveRtmpBridge(targets)
         await bridge.start()
@@ -2141,7 +2259,7 @@ async def handle_ws_stream(request: web.Request) -> web.WebSocketResponse:
             if msg.type == WSMsgType.BINARY:
                 ok = await bridge.write(msg.data)
                 if not ok:
-                    await send_json(ws, {"type": "stream_error", "message": bridge.last_err or "ffmpeg stopped"})
+                    await send_json(ws, {"type": "stream_error", "message": _scrub_rtmp(bridge.last_err or "ffmpeg stopped")})
                     break
             elif msg.type == WSMsgType.TEXT:
                 try:
@@ -2151,7 +2269,7 @@ async def handle_ws_stream(request: web.Request) -> web.WebSocketResponse:
                 except Exception:
                     pass
     except Exception as exc:
-        await send_json(ws, {"type": "stream_error", "message": str(exc)})
+        await send_json(ws, {"type": "stream_error", "message": _scrub_rtmp(exc)})
     finally:
         _WS_OPEN[ip] -= 1
         if _WS_OPEN[ip] <= 0:
@@ -2161,6 +2279,7 @@ async def handle_ws_stream(request: web.Request) -> web.WebSocketResponse:
         if room and registered:
             prev_live = list(room.live_targets)
             _STREAMING_ROOMS.discard(room.code)
+            _STREAM_TOKENS.pop(room.code, None)
             room.live_targets = []
             await broadcast(room, {"type": "room_updated", "room": room.summary()})
             if prev_live:
@@ -2912,6 +3031,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
 
             elif mtype == "host_end" and current_room.is_moderator(peer_id):
                 ROOMS.pop(current_room.code, None)  # first: nobody can join or be admitted into a room that is ending
+                _retire_mod_tokens(current_room.code, current_room.mod_token, current_room.host_token)  # recordings still upload
                 for p in list(current_room.peers.values()) + list(current_room.waiting.values()):
                     turn_release(p)
                 await broadcast(current_room, {"type": "meeting_ended", "by": current_room.peers[peer_id].name})
@@ -2967,8 +3087,8 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                                                                      "slides": current_room.slides, "by": ""})
                         await broadcast(current_room, {"type": "peer_state", "peer": current_room.peers[heir].public_info(current_room)})
                         await notify_host_waiting(current_room)
-                if was_mod and current_room.peers:
-                    await _rotate_mod_token(current_room)  # the one who left can no longer stream or upload
+                if was_mod:
+                    await _rotate_mod_token(current_room)  # the leaver's token: recording upload only, for 15 min
                 if current_room.screen_sharer_id == peer_id:
                     current_room.screen_sharer_id = None
                 if current_room.spotlight_id == peer_id:
