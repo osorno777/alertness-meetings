@@ -6,7 +6,7 @@
       id: "bh", lang: "es", crest: "BH",
       title: "Reuniones Bautistas Históricos",
       sub: "Videoconferencias, Cultos en Vivo y Estudios Bíblicos",
-      defaultRoomTitle: "Reunión Bautista Histórica",
+      defaultRoomTitle: "Reunión Bautistas Históricos",
       icon: "/static/icon-bh-192.png",
       theme: "#0c1726",
     },
@@ -38,7 +38,8 @@
       lbl_name: "Tu Nombre", lbl_room: "ID de Sala o Enlace (vacío = reunión principal)",
       lbl_title: "Tema de la Reunión", lbl_passcode: "Clave (opcional)",
       lbl_admission: "Ingreso de Invitados:", admit_direct: "Admitir Directo", admit_waiting: "Sala de Espera",
-      btn_start_now: "Iniciar Reunión", btn_join_now: "Unirse",
+      btn_start_now: "Iniciar Reunión", btn_join_now: "Unirse", btn_enter_guest: "Entrar a la reunión",
+      need_name: "Escribe tu nombre para entrar.", other_room: "¿Te dieron otro código de sala?",
       upcoming_fixed: "Horarios Fijos y Programados", btn_add_sched: "+ Programar",
       active_rooms_now: "Salas Activas Ahora",
       sched_form_title: "Programar Reunión o Horario Fijo Recurrente",
@@ -129,7 +130,8 @@
       lbl_name: "Your Name", lbl_room: "Meeting ID / Link (blank = main meeting)",
       lbl_title: "Meeting Topic", lbl_passcode: "Passcode (optional)",
       lbl_admission: "Guest Admission:", admit_direct: "Admit Directly", admit_waiting: "Waiting Room",
-      btn_start_now: "Start Meeting", btn_join_now: "Join",
+      btn_start_now: "Start Meeting", btn_join_now: "Join", btn_enter_guest: "Enter the meeting",
+      need_name: "Type your name to enter.", other_room: "Were you given another meeting code?",
       upcoming_fixed: "Upcoming & Fixed Schedule", btn_add_sched: "+ Schedule",
       active_rooms_now: "Active Rooms Right Now",
       sched_form_title: "Schedule a Meeting or Recurring Fixed Room",
@@ -370,8 +372,17 @@
     document.documentElement.dataset.brand = b.id;
     document.documentElement.lang = b.lang;
     document.title = b.title;
-    $("brandCrest").textContent = b.crest;
-    $("callCrest").textContent = b.crest;
+    for (const id of ["brandCrest", "callCrest"]) {
+      const el = $(id);
+      el.textContent = "";
+      if (b.id === "bh") {
+        const im = document.createElement("img");
+        im.src = "/static/icon-bh-192.png"; im.alt = "BH";
+        el.appendChild(im);
+      } else {
+        el.textContent = b.crest;
+      }
+    }
     $("brandTitle").textContent = b.title;
     $("brandSub").textContent = b.sub;
     $("callBrandLabel").textContent = b.title;
@@ -416,7 +427,16 @@
   }
 
   // Guest entry password (per room brand, checked on the server; John 29 Nov 2026). Hosts never see the field.
+  function updateGuestLobby() {
+    document.body.classList.toggle("guest-lobby", !state.hostAuthed);
+    const jb = $("btnJoinRoom");
+    if (jb) jb.textContent = state.hostAuthed ? tr("btn_join_now") : tr("btn_enter_guest");
+    // an invitation link with ?room= keeps its code visible for guests too
+    $("fldRoomCode")?.classList.toggle("shown-for-guest", Boolean(($("inpRoomCode").value || "").trim()));
+  }
+
   function updateSitePwField() {
+    updateGuestLobby();
     const fld = $("fldSitePw");
     if (!fld) return;
     const need = !state.hostAuthed && Boolean(state.guestPwRequired && state.guestPwRequired[state.brand]);
@@ -1118,8 +1138,15 @@
   async function startNewOrJoin(isCreate, overrideCfg = null) {
     clearTimeout(waitRetryTimer);
     $("lobbyError").classList.add("hidden");
-    const name = ($("inpName").value || "").trim()
-      || (state.hostAuthed ? (state.brand === "bh" ? "Anfitrión" : "Host") : (state.brand === "bh" ? "Invitado" : "Guest"));
+    const typed = ($("inpName").value || "").trim();
+    if (!typed && !state.hostAuthed) {
+      // Pamela joined as 'Anfitrion' with no name (29 Nov): a guest must say who they are.
+      $("lobbyError").textContent = tr("need_name");
+      $("lobbyError").classList.remove("hidden");
+      $("inpName").focus();
+      return;
+    }
+    const name = typed || (state.brand === "bh" ? "Anfitrión" : "Host");
     saveDisplayName(name);
     if (!overrideCfg || !overrideCfg._retry) state.waitTries = 0;  // a new attempt starts a fresh retry budget
 
@@ -2840,6 +2867,11 @@
     $("selPreMic").addEventListener("change", (e) => { state.selectedMicId = e.target.value; initPreviewMedia(); });
     $("inpName").addEventListener("input", () => { saveDisplayName($("inpName").value); updatePreviewUI(); });
     $("inpRoomCode").addEventListener("input", updateDownloadLinks);
+    $("lnkOtherRoom")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      $("fldRoomCode").classList.add("shown-for-guest");
+      $("inpRoomCode").focus();
+    });
 
     $("btnModeDirect").addEventListener("click", () => {
       state.waitingRoomMode = false;
