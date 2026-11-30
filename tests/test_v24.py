@@ -50,6 +50,7 @@ class FakeWorkersAI:
         self.calls: list[dict] = []
         self.stt_text = "Hola hermanos, bienvenidos"
         self.stt_lang = "es"
+        self.mt_pairs: list = []
 
     def app(self) -> web.Application:
         a = web.Application(client_max_size=8 * 1024 * 1024)
@@ -67,6 +68,12 @@ class FakeWorkersAI:
                 "text": self.stt_text, "transcription_info": {"language": self.stt_lang, "language_probability": 0.98}}})
         if "m2m100" in model:
             return web.json_response({"success": True, "result": {"translated_text": f"[{body['target_lang']}] {body['text']}"}})
+        if "messages" in body:  # instruction model: the target language is named in the system prompt
+            sysmsg, user = body["messages"][0]["content"], body["messages"][1]["content"]
+            tgt = sysmsg.split(" into ", 1)[1].split(".", 1)[0]
+            src = sysmsg.split(" from ", 1)[1].split(" into ", 1)[0]
+            self.mt_pairs.append((src, tgt))
+            return web.json_response({"success": True, "result": {"response": f"[{tgt}] {user}", "usage": {"neurons": 5.0}}})
         return web.json_response({"success": False}, status=404)
 
 
@@ -241,18 +248,18 @@ async def run() -> None:
             c_bn = await recv_until(ph, "caption", raw_log=raw)
             c_it = await recv_until(p, "caption", raw_log=raw)
             assert c_bn["text"] == "Hola hermanos, bienvenidos" and c_bn["lang"] == "es" and c_bn["name"] == "Pastor John"
-            assert c_bn["tr"] == {"bn": "[bn] Hola hermanos, bienvenidos", "it": "[it] Hola hermanos, bienvenidos"}, c_bn["tr"]
+            assert c_bn["tr"] == {"bn": "[Bengali] Hola hermanos, bienvenidos", "it": "[Italian] Hola hermanos, bienvenidos"}, c_bn["tr"]
             assert c_it == c_bn
             assert await no_message_of(j, "caption"), "someone who does not read subtitles gets none"
             stt = [c for c in fake.calls if "whisper" in c["model"]]
             import base64 as _b64
             wav_secs = (len(_b64.b64decode(stt[0]["body"]["audio"])) - 44) / 32000.0
             assert abs(wav_secs - 1.5) < 0.1, wav_secs
-            mt = [c for c in fake.calls if "m2m100" in c["model"]]
+            mt = [c for c in fake.calls if "whisper" not in c["model"]]
             assert len(stt) == 1 and len(mt) == 2 and all(c["auth"] == f"Bearer {AI_TOKEN}" and c["acc"] == AI_ACC for c in fake.calls)
             assert "language" not in stt[0]["body"], "no language given = Whisper detects ES/EN/IT itself"
-            assert {c["body"]["target_lang"] for c in mt} == {"bn", "it"} and all(c["body"]["source_lang"] == "es" for c in mt)
-            print("[PASS] subtitles: one phrase -> Whisper once -> m2m100 once per language read -> only the readers"); n += 1
+            assert set(fake.mt_pairs) == {("Spanish", "Bengali"), ("Spanish", "Italian")}, fake.mt_pairs
+            print("[PASS] subtitles: one phrase -> Whisper once -> translator once per language read -> only the readers"); n += 1
 
             await j.send_json({"type": "caption_prefs", "speak": "it"})
             await asyncio.sleep(0.2)

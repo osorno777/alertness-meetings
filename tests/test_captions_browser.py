@@ -34,6 +34,9 @@ def fake_ai_thread() -> int:
             CALLS.append(model)
             if "whisper" in model:
                 return web.json_response({"result": {"text": "Bienvenidos hermanos", "transcription_info": {"language": "es"}}})
+            if "messages" in body:
+                bn = "into Bengali" in body["messages"][0]["content"]
+                return web.json_response({"result": {"response": "স্বাগতম ভাইয়েরা" if bn else body["messages"][1]["content"]}})
             return web.json_response({"result": {"translated_text": "স্বাগতম ভাইয়েরা" if body.get("target_lang") == "bn" else body["text"]}})
         a = web.Application(client_max_size=8 * 1024 * 1024)
         a.router.add_get("/accounts/{acc}/ai/models/search", _ok_models)
@@ -88,8 +91,8 @@ def main() -> None:
                 pg.wait_for_selector("#captionBar .caption-line", timeout=20000)
                 line = pg.inner_text("#captionBar .caption-line")
                 assert "স্বাগতম" in line and "Pastor Prueba" in line, line
-                assert any("whisper" in c for c in CALLS) and any("m2m100" in c for c in CALLS), CALLS
-                print(f"[PASS] phone: fake mic -> phrase posted -> Whisper + m2m100 -> Bengali caption shown ({line!r})")
+                assert any("whisper" in c for c in CALLS) and any("llama" in c for c in CALLS), CALLS
+                print(f"[PASS] phone: fake mic -> phrase posted -> Whisper + translator -> Bengali caption shown ({line!r})")
 
                 pg.click("#btnMic")  # muted: no more phrases go out
                 pg.wait_for_timeout(2500)

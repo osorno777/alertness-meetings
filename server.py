@@ -661,10 +661,15 @@ AI_ACCOUNT_ID = (MP.read_dotenv_val("MEETINGS_AI_ACCOUNT_ID") or MP.read_dotenv_
 AI_TOKEN = (MP.read_dotenv_val("MEETINGS_AI_TOKEN") or "").strip()
 AI_API_BASE = (MP.read_dotenv_val("MEETINGS_AI_API_BASE") or "https://api.cloudflare.com/client/v4").strip().rstrip("/")
 AI_STT_MODEL = (MP.read_dotenv_val("MEETINGS_AI_STT_MODEL") or "@cf/openai/whisper-large-v3-turbo").strip()
-AI_MT_MODEL = (MP.read_dotenv_val("MEETINGS_AI_MT_MODEL") or "@cf/meta/m2m100-1.2b").strip()
+AI_MT_MODEL = (MP.read_dotenv_val("MEETINGS_AI_MT_MODEL") or "@cf/meta/llama-4-scout-17b-16e-instruct").strip()
+CAPTION_LANG_NAMES = {"en": "English", "es": "Spanish", "it": "Italian", "pt": "Portuguese", "fr": "French",
+                      "bn": "Bengali", "hi": "Hindi", "ur": "Urdu", "ml": "Malayalam", "ko": "Korean", "yo": "Yoruba",
+                      "sw": "Swahili", "ln": "Lingala", "am": "Amharic", "af": "Afrikaans", "id": "Indonesian",
+                      "vi": "Vietnamese"}
 # Cost (Cloudflare price list, 30 Nov): Whisper turbo 46.63 neurons per audio minute; m2m100 31,050 neurons per million
 # tokens in and out. The free pool is 10,000 neurons a day, so the default ceiling stays inside it (USD 0).
-CAPTION_DAILY_NEURONS = _int_env("MEETINGS_CAPTION_DAILY_NEURONS", 9000)  # all rooms together; 0 = subtitles off
+# John 30 Nov: "zero or very low": 20,000 neurons a day at most = the free 10,000 + at most ~USD 0.11 a day
+CAPTION_DAILY_NEURONS = _int_env("MEETINGS_CAPTION_DAILY_NEURONS", 20000)  # all rooms together; 0 = subtitles off
 CAPTION_ROOM_SHARE = 0.6           # one room may use at most 60% of the day's ceiling
 STT_NEURONS_PER_MIN = 46.63
 MT_NEURONS_PER_TOKEN = 31050 / 1_000_000
@@ -700,11 +705,12 @@ def _cap_day_load() -> None:
         pass
 
 
-def _cap_charge(code: str, neurons: float) -> bool:
-    """Charge an estimate BEFORE a call; False (nothing charged) if it would pass the day's or the room's ceiling."""
+def _cap_charge(code: str, neurons: float, force: bool = False) -> bool:
+    """Charge an estimate BEFORE a call; False (nothing charged) if it would pass the day's or the room's ceiling.
+    force=True records what was actually spent after a call (never refused)."""
     _cap_day_load()
     room_n = _CAP_DAY["rooms"].get(code, 0.0)
-    if _CAP_DAY["n"] + neurons > CAPTION_DAILY_NEURONS or room_n + neurons > CAPTION_DAILY_NEURONS * CAPTION_ROOM_SHARE:
+    if not force and (_CAP_DAY["n"] + neurons > CAPTION_DAILY_NEURONS or room_n + neurons > CAPTION_DAILY_NEURONS * CAPTION_ROOM_SHARE):
         if not _CAP_DAY["warned"]:
             _CAP_DAY["warned"] = True
             print(f"[meetings] subtitles ceiling reached ({CAPTION_DAILY_NEURONS} neurons/day); off until 00:00 UTC", flush=True)
@@ -853,15 +859,36 @@ async def caption_phrase(room: "Room", peer: "Peer", raw: bytes) -> str:
             return "left"
         targets = sorted({p.cap_read for p in room.peers.values() if p.cap_read and p.cap_read != src})
         tr: dict[str, str] = {}
-        est_tokens = (len(text) / 3.0) * 2.4 + 8  # text in + translation out, generous for non-Latin scripts
-        if targets and not _cap_charge(room.code, len(targets) * est_tokens * MT_NEURONS_PER_TOKEN):
+        llm = "m2m100" not in AI_MT_MODEL
+        # estimate per language: an instruction model measured 3.5-7 neurons per phrase (30 Nov); m2m100 per token
+        est_each = (6.0 + len(text) / 15.0) if llm else ((len(text) / 3.0) * 2.4 + 8) * MT_NEURONS_PER_TOKEN
+        if targets and not _cap_charge(room.code, len(targets) * est_each):
             targets = []  # over the ceiling: the original line is still shown
         if src and targets:
-            outs = await asyncio.gather(*[_ai_run(AI_MT_MODEL, {"text": text, "source_lang": src, "target_lang": t}, timeout=15)
-                                          for t in targets])
+            def _mt_payload(t: str) -> dict[str, Any]:
+                if not llm:
+                    return {"text": text, "source_lang": src, "target_lang": t}
+                return {"messages": [
+                    {"role": "system", "content": f"You translate live church-meeting speech from {CAPTION_LANG_NAMES.get(src, src)} "
+                                                  f"into {CAPTION_LANG_NAMES.get(t, t)}. Output ONLY the complete translation, "
+                                                  "nothing else. Keep names and Bible references accurate."},
+                    {"role": "user", "content": text}],
+                    "max_tokens": min(600, 60 + len(text) * 2), "temperature": 0.1}
+            outs = await asyncio.gather(*[_ai_run(AI_MT_MODEL, _mt_payload(t), timeout=20) for t in targets])
+            spent = 0.0
             for t, o in zip(targets, outs):
-                if o and isinstance(o.get("translated_text"), str) and o["translated_text"].strip():
-                    tr[t] = o["translated_text"].strip()[:900]
+                if not o:
+                    continue
+                out = o.get("response") if llm else o.get("translated_text")
+                if isinstance(out, (dict, list)):
+                    out = json.dumps(out, ensure_ascii=False)
+                if isinstance(out, str) and out.strip():
+                    tr[t] = out.strip().strip('"').strip()[:900]
+                u = o.get("usage") if isinstance(o.get("usage"), dict) else {}
+                spent += float(u.get("neurons") or est_each)
+            extra = spent - len(targets) * est_each  # charge what Cloudflare actually counted
+            if extra > 0:
+                _cap_charge(room.code, extra, force=True)
     msg = {"type": "caption", "peerId": peer.peer_id, "name": peer.name, "lang": src, "text": text, "tr": tr,
            "at": int(time.time() * 1000)}
     await asyncio.gather(*[send_json(p.ws, msg) for p in list(room.peers.values()) if p.cap_read], return_exceptions=True)
