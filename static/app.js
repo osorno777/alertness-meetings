@@ -17,7 +17,8 @@
       sub: "HD Video Meetings, Recording & Live Broadcast Studio",
       defaultRoomTitle: "Avance de Asesoría",
       schedulePlaceholder: "Avance de Asesoría / Consulting Progress Review",
-      icon: "/static/icon-alertness-192.png",
+      icon: "/static/icon-aai-192.png?v=1",
+      crestImg: "/static/icon-aai-192.png?v=1",
       theme: "#081320",
     },
     ab: {
@@ -382,9 +383,9 @@
     for (const id of ["brandCrest", "callCrest"]) {
       const el = $(id);
       el.textContent = "";
-      if (b.id === "bh") {
+      if (b.id === "bh" || b.crestImg) {
         const im = document.createElement("img");
-        im.src = "/static/icon-bh-192.png?v=2"; im.alt = "BH";
+        im.src = b.crestImg || "/static/icon-bh-192.png?v=2"; im.alt = b.crest;
         el.appendChild(im);
       } else {
         el.textContent = b.crest;

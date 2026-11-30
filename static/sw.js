@@ -1,9 +1,9 @@
 // Minimal PWA Service Worker enabling native Install App on Android, Windows, Mac, and ChromeOS
-const CACHE = "meetings-shell-v4";
+const CACHE = "meetings-shell-v5";
 self.addEventListener("install", (e) => {
   self.skipWaiting();
   e.waitUntil(
-    caches.open(CACHE).then((c) => c.addAll(["/static/icon-bh-192.png?v=2", "/static/icon-alertness-192.png"])).catch(() => {})
+    caches.open(CACHE).then((c) => c.addAll(["/static/icon-bh-192.png?v=2", "/static/icon-alertness-192.png", "/static/icon-aai-192.png?v=1"])).catch(() => {})
   );
 });
 self.addEventListener("activate", (e) => {

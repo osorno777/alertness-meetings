@@ -1105,8 +1105,8 @@ async def handle_manifest(request: web.Request) -> web.Response:
             "background_color": "#081320",
             "theme_color": "#081320",
             "icons": [
-                {"src": "/static/icon-alertness-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
-                {"src": "/static/icon-alertness-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
+                {"src": "/static/icon-aai-192.png?v=1", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+                {"src": "/static/icon-aai-512.png?v=1", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
             ],
         }
     return web.json_response(manifest, content_type="application/manifest+json")
