@@ -44,6 +44,8 @@ class FakeCloudflare:
         self.revoked: list[str] = []
         self.fail = False
         self.n = 0
+        self.delays: list[float] = []   # per generate call, in order (slow Cloudflare)
+        self.revoke_fail = 0            # next N revoke calls answer 500
 
     def app(self) -> web.Application:
         a = web.Application()
@@ -57,6 +59,8 @@ class FakeCloudflare:
         if self.fail:
             return web.json_response({"error": "boom"}, status=500)
         self.n += 1
+        if self.delays:
+            await asyncio.sleep(self.delays.pop(0))
         return web.json_response({"iceServers": [
             {"urls": ["stun:stun.cloudflare.com:3478"]},
             {"urls": ["turn:turn.cloudflare.com:3478?transport=udp"], "username": f"user{self.n:03d}", "credential": f"cred{self.n:03d}"},
@@ -65,6 +69,9 @@ class FakeCloudflare:
     async def revoke(self, request: web.Request) -> web.Response:
         assert request.headers.get("Authorization") == f"Bearer {KEY_TOKEN}"
         assert request.match_info["kid"] == KEY_ID
+        if self.revoke_fail > 0:
+            self.revoke_fail -= 1
+            return web.Response(status=500)
         self.revoked.append(request.match_info["user"])
         return web.Response(status=204)
 
@@ -96,6 +103,18 @@ async def until_true(fn, secs=3.0):
             return True
         await asyncio.sleep(0.05)
     return fn()
+
+
+async def collect(ws, secs):
+    out, end = [], asyncio.get_running_loop().time() + secs
+    while True:
+        left = end - asyncio.get_running_loop().time()
+        if left <= 0:
+            return out
+        try:
+            out.append(await asyncio.wait_for(ws.receive_json(), timeout=left))
+        except asyncio.TimeoutError:
+            return out
 
 
 def jpeg_with_gps(w=40, h=20) -> bytes:
@@ -277,6 +296,67 @@ async def run() -> None:
                 assert len(fake.generated) == before + 1, "inside the failure window no new Cloudflare call"
                 await j5.send_json({"type": "host_end"})
             print("[PASS] TURN: Cloudflare failing -> STUN only, then a 60 s pause (no join storm)"); n += 1
+
+            # cold review of cf0da24, HIGH: a slow credential must never let a peer be seen before its own 'joined'
+            fake.fail = False; server._TURN_STATE["fail_until"] = 0.0
+            server.ROOMS.clear()
+            r6 = await (await john.post(f"{base}/api/rooms", json={"title": "Abierta", "waitingRoom": False}, headers=BH)).json()
+            c6 = r6["room"]["code"]
+            async with john.ws_connect(f"{wsb}/ws", headers=BH) as h6:
+                await h6.send_json({"type": "join", "room": c6, "name": "Pastor John", "hostToken": r6["hostToken"]})
+                await recv_until(h6, "joined")
+                async with guest.ws_connect(f"{wsb}/ws", headers=BH) as x, guest.ws_connect(f"{wsb}/ws", headers=BH) as y:
+                    fake.delays = [1.0]  # X's credential takes 1 s, Y's is instant
+                    await x.send_json({"type": "join", "room": c6, "name": "X", "sitePassword": GPW})
+                    await asyncio.sleep(0.15)
+                    await y.send_json({"type": "join", "room": c6, "name": "Y", "sitePassword": GPW})
+                    xs, ys = await asyncio.gather(collect(x, 2.5), collect(y, 2.5))
+                for me, other, msgs in (("X", "Y", xs), ("Y", "X", ys)):
+                    types = [m["type"] for m in msgs]
+                    assert "joined" in types, (me, types)
+                    i = types.index("joined")
+                    assert not [m for m in msgs[:i] if m["type"] == "peer_joined"], (me, "peer_joined before its own joined", types)
+                    knows = sum(1 for p in msgs[i]["peers"] if p["name"] == other) +                         sum(1 for m in msgs[i + 1:] if m["type"] == "peer_joined" and m["peer"]["name"] == other)
+                    assert knows == 1, (me, "must learn of", other, "exactly once", knows)
+                await h6.send_json({"type": "host_end"})
+            print("[PASS] review HIGH: with a slow credential nobody is seen before their own 'joined'; each learns of the other once"); n += 1
+
+            # ... and two pastors pressing Iniciar together with a slow credential: one host, one co-host
+            server.ROOMS.clear()
+            async with aiohttp.ClientSession(cookie_jar=jar()) as val:
+                assert (await val.post(f"{base}/api/auth/login", json={"password": PW})).status == 200
+                r7 = await (await john.post(f"{base}/api/rooms", json={"title": "Culto"}, headers=BH)).json()
+                fake.delays = [1.0]
+                async with john.ws_connect(f"{wsb}/ws", headers=BH) as a, val.ws_connect(f"{wsb}/ws", headers=BH) as b:
+                    await a.send_json({"type": "join", "room": r7["room"]["code"], "name": "Pastor John", "hostToken": r7["hostToken"]})
+                    await asyncio.sleep(0.15)
+                    await b.send_json({"type": "join", "room": r7["room"]["code"], "name": "Pastor Valentin"})
+                    ja, jb = await recv_until(a, "joined"), await recv_until(b, "joined")
+                    room7 = server.ROOMS[r7["room"]["code"]]
+                    assert [ja["isHost"], jb["isHost"]].count(True) == 1, (ja["isHost"], jb["isHost"])
+                    assert (ja["isCoHost"] or jb["isCoHost"]) and len(room7.peers) == 2
+                    assert room7.host_id in (ja["peerId"], jb["peerId"]) and room7.cohost_ids == {ja["peerId"], jb["peerId"]} - {room7.host_id}
+                    await (a if ja["isHost"] else b).send_json({"type": "host_end"})
+                    await asyncio.sleep(0.2)
+            print("[PASS] two pastors together with a slow credential: exactly one host and one co-host"); n += 1
+
+            # revoke: retried, and a credential that could not be revoked is swept at the next start
+            server.TURN_REVOKE_DELAYS = (0, 0.05, 0.05)
+            fake.revoke_fail = 2
+            server._TURN_ISSUED.add("retry-me"); server._turn_issued_save()
+            assert await server._turn_revoke("retry-me") and "retry-me" in fake.revoked
+            fake.revoke_fail = 3
+            server._TURN_ISSUED.add("stuck-one"); server._turn_issued_save()
+            assert not await server._turn_revoke("stuck-one")
+            import json as _json
+            issued_file = server._turn_issued_file()
+            assert "stuck-one" in _json.loads(issued_file.read_text(encoding="utf-8"))
+            server._TURN_ISSUED.clear()  # as if the server had been killed and started again
+            runner2 = web.AppRunner(server.create_app()); await runner2.setup()
+            assert await until_true(lambda: "stuck-one" in fake.revoked), fake.revoked
+            assert await until_true(lambda: "stuck-one" not in _json.loads(issued_file.read_text(encoding="utf-8")))
+            await runner2.cleanup()
+            print("[PASS] TURN revoke: retried after errors; leftovers revoked when the server starts again"); n += 1
 
         await runner.cleanup(); await cf_runner.cleanup()
     out = log.getvalue()

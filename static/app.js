@@ -2617,7 +2617,7 @@
 
   async function photographPage() {
     const track = state.rawStream && state.rawStream.getVideoTracks()[0];
-    if (!track) {
+    if (!track || !track.enabled || track.readyState !== "live") {
       toast(state.brand === "bh" ? "Activa tu cámara para fotografiar la página." : "Turn your camera on to photograph the page.");
       return;
     }
@@ -2625,8 +2625,13 @@
     v.muted = true; v.playsInline = true; v.srcObject = new MediaStream([track]);
     try { await v.play(); } catch (_) {}
     await new Promise((r) => setTimeout(r, 250));
+    if (!v.videoWidth) {
+      v.srcObject = null;
+      toast(state.brand === "bh" ? "La cámara aún no muestra imagen; inténtalo otra vez." : "The camera shows no picture yet; try again.");
+      return;
+    }
     const c = document.createElement("canvas");
-    c.width = v.videoWidth || 1280; c.height = v.videoHeight || 720;
+    c.width = v.videoWidth; c.height = v.videoHeight;
     c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
     v.srcObject = null;
     const blob = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.92));
@@ -2795,6 +2800,7 @@
     state.remoteScreenStreams.clear();
     state.screenSenders.clear();
     state.waitingQueue = [];
+    state.iceConfig = null;
     state.isHost = false;
     state.isCoHost = false;
     state.canPresent = false;

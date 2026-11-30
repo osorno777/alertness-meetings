@@ -439,6 +439,22 @@ TURN_TTL = 86400  # 24 h; each admitted participant gets their own credential, r
 _TURN_STATE: dict[str, float] = {"fail_until": 0.0}
 _TURN_SEM = asyncio.Semaphore(4)  # at most 4 requests to Cloudflare at once
 _TURN_TASKS: set = set()
+TURN_REVOKE_DELAYS = (0, 2, 4)  # seconds before each of the 3 revoke tries
+_TURN_ISSUED: set[str] = set()  # usernames handed out and not yet revoked (also on disk: a restart revokes leftovers)
+
+
+def _turn_issued_file() -> Path:
+    return DB_FILE.parent / "turn_issued.json"
+
+
+def _turn_issued_save() -> None:
+    try:
+        f = _turn_issued_file()
+        tmp = f.with_suffix(".tmp")
+        tmp.write_text(json.dumps(sorted(_TURN_ISSUED)), encoding="utf-8")
+        os.replace(tmp, f)
+    except Exception as exc:
+        print(f"[meetings] could not save the TURN issued list ({type(exc).__name__})", flush=True)
 STUN_ONLY = [{"urls": ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"]}]
 
 
@@ -475,6 +491,8 @@ async def ice_servers_for(peer: "Peer") -> list[dict[str, Any]]:
                 user = _turn_username(servers)
                 if user:
                     peer.turn_username = user
+                    _TURN_ISSUED.add(user)
+                    _turn_issued_save()
                     return servers
                 status = "no_username"
         except Exception as exc:
@@ -484,18 +502,55 @@ async def ice_servers_for(peer: "Peer") -> list[dict[str, Any]]:
         return STUN_ONLY
 
 
-async def _turn_revoke(username: str) -> None:
-    url = f"{TURN_API_BASE}/v1/turn/keys/{TURN_KEY_ID}/credentials/{username}/revoke"
+async def _turn_revoke(username: str) -> bool:
+    """Revoke one credential: up to 3 tries (0 s, 2 s, 6 s). 404 = already gone. On success it leaves the issued list;
+    on failure it stays there and the next start of the server tries again (it expires within 24 h anyway)."""
+    from urllib.parse import quote
+    url = f"{TURN_API_BASE}/v1/turn/keys/{TURN_KEY_ID}/credentials/{quote(username, safe='')}/revoke"
     status: Any = None
+    for delay in TURN_REVOKE_DELAYS:
+        if delay:
+            await asyncio.sleep(delay)
+        try:
+            import aiohttp as _ah
+            async with _ah.ClientSession(timeout=_ah.ClientTimeout(total=5)) as s:
+                async with s.post(url, headers={"Authorization": f"Bearer {TURN_KEY_TOKEN}"}) as r:
+                    status = r.status
+        except Exception as exc:
+            status = type(exc).__name__
+        if status in (200, 204, 404):
+            _TURN_ISSUED.discard(username)
+            _turn_issued_save()
+            return True
+    print(f"[meetings] TURN revoke failed 3 times ({status}); retried at the next start, expires within 24 h", flush=True)
+    return False
+
+
+async def _turn_startup_sweep(app: web.Application) -> None:
+    """Credentials issued by a server that was killed or crashed are revoked when it starts again."""
+    if not (TURN_KEY_ID and TURN_KEY_TOKEN):
+        return
     try:
-        import aiohttp as _ah
-        async with _ah.ClientSession(timeout=_ah.ClientTimeout(total=5)) as s:
-            async with s.post(url, headers={"Authorization": f"Bearer {TURN_KEY_TOKEN}"}) as r:
-                status = r.status
-    except Exception as exc:
-        status = type(exc).__name__
-    if status not in (200, 204):
-        print(f"[meetings] TURN revoke failed ({status}); the credential expires within 24 h anyway", flush=True)
+        left = json.loads(_turn_issued_file().read_text(encoding="utf-8"))
+    except Exception:
+        return
+    for user in left if isinstance(left, list) else []:
+        if isinstance(user, str) and user:
+            _TURN_ISSUED.add(user)
+            task = asyncio.create_task(_turn_revoke(user))
+            _TURN_TASKS.add(task)
+            task.add_done_callback(_TURN_TASKS.discard)
+
+
+async def _turn_shutdown(app: web.Application) -> None:
+    """A clean stop revokes every credential still out (best effort, 8 s at most)."""
+    if not (TURN_KEY_ID and TURN_KEY_TOKEN):
+        return
+    for room in list(ROOMS.values()):
+        for p in list(room.peers.values()) + list(room.waiting.values()):
+            turn_release(p)
+    if _TURN_TASKS:
+        await asyncio.wait(list(_TURN_TASKS), timeout=8)
 
 
 def turn_release(peer: "Peer | None") -> None:
@@ -675,6 +730,7 @@ class Peer:
     vbg: str = "none"
     wants_present: bool = False  # asked at login to share hymnal pages (a host/co-host decides)
     turn_username: str = ""      # this participant's own TURN credential (revoked when they leave)
+    gone: bool = False           # the socket's handler has finished (set first thing in its cleanup)
 
     def public_info(self, room: Room) -> dict[str, Any]:
         return {
@@ -819,7 +875,25 @@ async def notify_host_waiting(room: Room) -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def admit_peer_to_room(room: Room, peer: Peer, make_host: bool = False) -> None:
+async def admit_peer_to_room(room: Room, peer: Peer, make_host: bool = False, ice: list | None = None) -> None:
+    # The TURN credential is made BEFORE the peer becomes visible: nobody may see 'peer_joined' for someone whose own
+    # 'joined' (with the current peer list) has not been sent yet (cold review of cf0da24, HIGH).
+    if ice is None:
+        ice = await ice_servers_for(peer)
+    if (peer.gone or peer.ws.closed or ROOMS.get(room.code) is not room
+            or (not make_host and len(room.peers) >= MAX_PEERS_PER_ROOM)):
+        turn_release(peer)  # left, meeting ended, or the room filled up while the credential was being made
+        room.cohost_ids.discard(peer.peer_id)
+        room.host_capable.discard(peer.peer_id)
+        if not (peer.gone or peer.ws.closed):
+            await send_json(peer.ws, {"type": "error", "code": "room_full" if ROOMS.get(room.code) is room else "room_not_found"})
+        return
+    if make_host and room.host_id in room.peers and room.host_id != peer.peer_id:
+        # another host took the seat while this credential was being made: a logged-in host becomes co-host (the
+        # 'second pastor' rule); a bare host token never takes or shares the seat while a host is online
+        make_host = False
+        if peer.peer_id in room.host_capable:
+            room.cohost_ids.add(peer.peer_id)
     if make_host:
         room.host_id = peer.peer_id
         room.cohost_ids.discard(peer.peer_id)
@@ -830,10 +904,6 @@ async def admit_peer_to_room(room: Room, peer: Peer, make_host: bool = False) ->
     is_host = peer.peer_id == room.host_id
     is_cohost = peer.peer_id in room.cohost_ids
     can_pres = room.can_present(peer.peer_id)
-    ice = await ice_servers_for(peer)  # TURN only for admitted participants, one credential each
-    if room.peers.get(peer.peer_id) is not peer or peer.ws.closed:
-        turn_release(peer)  # they left while the credential was being made
-        return
     await send_json(peer.ws, {
         "type": "joined",
         "peerId": peer.peer_id,
@@ -1029,7 +1099,8 @@ def _presenter_authorized(request: web.Request, room: Room) -> bool:
 MEDIA_MAX_PARTS = 10                    # files per upload request
 UPLOAD_PER_SEC = 1.0 / 10.0             # upload requests per address and room: one every 10 s ...
 UPLOAD_BURST = 12.0                     # ... after a burst of 12 (a helper photographing hymnal pages fits easily)
-IMAGE_MAX_PIXELS = 40_000_000           # a 40-megapixel photo; anything larger is refused (memory)
+IMAGE_MAX_PIXELS = 24_000_000           # a 24-megapixel phone photo; anything larger is refused (memory)
+_IMAGE_SEM = asyncio.Semaphore(2)       # at most 2 photos re-encoded at once (each needs ~2 copies of its pixels)
 
 
 def _strip_image_metadata_sync(path: Path, ext: str) -> None:
@@ -1045,15 +1116,20 @@ def _strip_image_metadata_sync(path: Path, ext: str) -> None:
             im = im.convert("RGB")
         elif not jpeg and im.mode not in ("RGB", "RGBA", "L", "LA"):
             im = im.convert("RGBA")
-        clean = Image.frombytes(im.mode, im.size, im.tobytes())  # pixels only, no info/exif carried over
+        clean = Image.new(im.mode, im.size)
+        clean.paste(im)  # pixels only, no info/exif carried over
+        del im
     tmp = path.with_suffix(path.suffix + ".clean")
-    if jpeg:
-        clean.save(tmp, "JPEG", quality=90)
-    elif ext == ".png":
-        clean.save(tmp, "PNG", optimize=True)
-    else:
-        clean.save(tmp, "WEBP", quality=90)
-    os.replace(tmp, path)
+    try:
+        if jpeg:
+            clean.save(tmp, "JPEG", quality=90)
+        elif ext == ".png":
+            clean.save(tmp, "PNG")
+        else:
+            clean.save(tmp, "WEBP", quality=90)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 MEDIA_MAX_ROOM_BYTES = 200 * 1024 * 1024  # all uploads of one room together
 PDF_MAX_PIXELS = 2000                    # longest side of a rendered PDF page
 
@@ -1158,7 +1234,7 @@ async def handle_upload_room_slide(request: web.Request) -> web.Response:
         ext = Path(raw_name).suffix.lower()
         if ext not in (".png", ".jpg", ".jpeg", ".webp", ".pdf", ".mp3", ".wav", ".ogg", ".xml", ".musicxml"):
             return web.json_response({"error": "unsupported_file_type", "allowed": [".png", ".jpg", ".webp", ".pdf", ".mp3", ".wav", ".ogg", ".xml", ".musicxml"]}, status=400)
-        stem = "sl_" + secrets.token_hex(5)
+        stem = "sl_" + secrets.token_hex(16)
         tmp_path = room_dir / f"{stem}{ext}"
         total = 0
         head = b""
@@ -1183,7 +1259,8 @@ async def handle_upload_room_slide(request: web.Request) -> web.Response:
             return web.json_response({"error": "file_content_does_not_match_type", "file": raw_name[:80]}, status=400)
         if ext in (".png", ".jpg", ".jpeg", ".webp"):
             try:
-                await asyncio.to_thread(_strip_image_metadata_sync, tmp_path, ext)
+                async with _IMAGE_SEM:
+                    await asyncio.to_thread(_strip_image_metadata_sync, tmp_path, ext)
                 total = tmp_path.stat().st_size
             except Exception:
                 tmp_path.unlink(missing_ok=True)
@@ -2145,6 +2222,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 target = current_room.peers.get(tid)
                 if target:
                     current_room.presenter_ids.add(tid)
+                    target.wants_present = False  # answered: the badge does not come back after a later revoke
                     await send_json(target.ws, {
                         "type": "presenter_role", "canPresent": True,
                         "presenterToken": current_room.presenter_token, "slides": current_room.slides,
@@ -2277,12 +2355,17 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 await notify_host_waiting(current_room)
 
             elif mtype == "admit_all" and current_room.is_moderator(peer_id):
+                batch: list[Peer] = []
                 for wp in list(current_room.waiting.values()):
-                    if len(current_room.peers) >= MAX_PEERS_PER_ROOM:
+                    if len(current_room.peers) + len(batch) >= MAX_PEERS_PER_ROOM:
                         await send_json(ws, {"type": "admit_blocked", "reason": "room_full"})
                         break
                     current_room.waiting.pop(wp.peer_id, None)
-                    await admit_peer_to_room(current_room, wp, make_host=False)
+                    batch.append(wp)
+                # credentials are made side by side (not one 3 s wait per guest); admissions stay one at a time, in order
+                ices = await asyncio.gather(*(ice_servers_for(wp) for wp in batch))
+                for wp, ice in zip(batch, ices):
+                    await admit_peer_to_room(current_room, wp, make_host=False, ice=ice)
                 await notify_host_waiting(current_room)
 
             elif mtype == "deny" and current_room.is_moderator(peer_id):
@@ -2497,6 +2580,9 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                         }, exclude=peer_id)
 
             elif mtype == "host_end" and peer_id == current_room.host_id:
+                ROOMS.pop(current_room.code, None)  # first: nobody can join or be admitted into a room that is ending
+                for p in list(current_room.peers.values()) + list(current_room.waiting.values()):
+                    turn_release(p)
                 await broadcast(current_room, {"type": "meeting_ended", "by": current_room.peers[peer_id].name})
                 for p in list(current_room.waiting.values()):
                     await send_json(p.ws, {"type": "meeting_ended"})
@@ -2508,13 +2594,14 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 for p in list(current_room.peers.values()):
                     if p.peer_id != peer_id:
                         await p.ws.close()
-                ROOMS.pop(current_room.code, None)
                 current_room = None
                 break
 
             elif mtype == "leave":
                 break
     finally:
+        if my_peer is not None:
+            my_peer.gone = True
         turn_release(my_peer)
         _HOST_SOCKETS.discard(ws)
         _WS_OPEN[ip] -= 1
@@ -2626,6 +2713,8 @@ def _csp(request: web.Request) -> str:
 def create_app() -> web.Application:
     # 2 MB for JSON bodies; recording uploads stream through request.multipart() and are not bound by this cap.
     app = web.Application(client_max_size=2 * 1024 * 1024, middlewares=[security_and_cache_middleware])
+    app.on_startup.append(_turn_startup_sweep)
+    app.on_shutdown.append(_turn_shutdown)
     app.router.add_get("/", handle_index)
     app.router.add_get("/sw.js", handle_sw)
     app.router.add_get("/manifest.webmanifest", handle_manifest)
