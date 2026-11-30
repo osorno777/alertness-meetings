@@ -78,7 +78,7 @@ async def run() -> None:
             ra = await (await host.post(f"{base}/api/rooms", json={"brand": "ab", "title": "Book talk"})).json()
             assert rb["room"]["brand"] == "bh" and ra["room"]["brand"] == "ab"
             cases = [(rb, None, "site_password_required"), (rb, "wrong", "bad_site_password"), (rb, PW_AB, "bad_site_password"),
-                     (rb, PW_BH, "waiting"), (ra, PW_BH, "bad_site_password"), (ra, PW_AB, "waiting")]
+                     (rb, PW_BH, "waiting"), (ra, PW_BH, "bad_site_password"), (ra, PW_AB.capitalize(), "waiting"), (ra, PW_AB, "waiting")]
             for room, pw, want in cases:
                 async with anon.ws_connect(f"{wsb}/ws") as g:
                     msg = {"type": "join", "room": room["room"]["code"], "name": "Visitante"}
