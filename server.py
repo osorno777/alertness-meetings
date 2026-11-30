@@ -439,7 +439,9 @@ TURN_TTL = 86400  # 24 h; each admitted participant gets their own credential, r
 _TURN_STATE: dict[str, float] = {"fail_until": 0.0}
 _TURN_SEM = asyncio.Semaphore(4)  # at most 4 requests to Cloudflare at once
 _TURN_TASKS: set = set()
-TURN_REVOKE_DELAYS = (0, 2, 4)  # seconds before each of the 3 revoke tries
+TURN_REVOKE_DELAYS = (0, 2, 5, 10)  # seconds before each revoke try (a brand-new credential answers 404 for ~1-2 s)
+TURN_UA = {"User-Agent": "alertness-meetings/2.3"}  # Cloudflare answers 403 'error code 1010' to bare client signatures
+_TURN_ISSUED_AT: dict[str, float] = {}
 _TURN_ISSUED: set[str] = set()  # usernames handed out and not yet revoked (also on disk: a restart revokes leftovers)
 
 
@@ -519,7 +521,7 @@ async def ice_servers_for(peer: "Peer") -> list[dict[str, Any]]:
         try:
             import aiohttp as _ah
             async with _ah.ClientSession(timeout=_ah.ClientTimeout(total=3)) as s:
-                async with s.post(url, json={"ttl": TURN_TTL}, headers={"Authorization": f"Bearer {TURN_KEY_TOKEN}"}) as r:
+                async with s.post(url, json={"ttl": TURN_TTL}, headers={"Authorization": f"Bearer {TURN_KEY_TOKEN}", **TURN_UA}) as r:
                     status = r.status
                     data = await r.json(content_type=None) if r.status in (200, 201) else {}
             servers = data.get("iceServers") if isinstance(data, dict) else None
@@ -530,6 +532,7 @@ async def ice_servers_for(peer: "Peer") -> list[dict[str, Any]]:
                 if user:
                     peer.turn_username = user
                     _TURN_ISSUED.add(user)
+                    _TURN_ISSUED_AT[user] = time.time()
                     _turn_issued_save()
                     return servers
                 status = "no_username"
@@ -552,15 +555,19 @@ async def _turn_revoke(username: str) -> bool:
         try:
             import aiohttp as _ah
             async with _ah.ClientSession(timeout=_ah.ClientTimeout(total=5)) as s:
-                async with s.post(url, headers={"Authorization": f"Bearer {TURN_KEY_TOKEN}"}) as r:
+                async with s.post(url, data=b"", headers={"Authorization": f"Bearer {TURN_KEY_TOKEN}", **TURN_UA}) as r:
                     status = r.status
         except Exception as exc:
             status = type(exc).__name__
-        if status in (200, 204, 404):
+        # 404 = 'cannot find specified username': final only for an older credential; a brand-new one (seen live
+        # 29 Nov) answers 404 for a second or two, so keep trying
+        young = time.time() - _TURN_ISSUED_AT.get(username, 0.0) < 30
+        if status in (200, 204) or (status == 404 and not young):
             _TURN_ISSUED.discard(username)
+            _TURN_ISSUED_AT.pop(username, None)
             _turn_issued_save()
             return True
-    print(f"[meetings] TURN revoke failed 3 times ({status}); retried at the next start, expires within 24 h", flush=True)
+    print(f"[meetings] TURN revoke failed {len(TURN_REVOKE_DELAYS)} times ({status}); retried at the next start, expires within 24 h", flush=True)
     return False
 
 

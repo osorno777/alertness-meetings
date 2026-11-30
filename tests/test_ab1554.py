@@ -46,6 +46,8 @@ class FakeCloudflare:
         self.n = 0
         self.delays: list[float] = []   # per generate call, in order (slow Cloudflare)
         self.revoke_fail = 0            # next N revoke calls answer 500
+        self.revoke_404 = 0             # next N revoke calls answer 404 (a brand-new credential, seen live)
+        self.user_agents: list[str] = []
 
     def app(self) -> web.Application:
         a = web.Application()
@@ -69,9 +71,13 @@ class FakeCloudflare:
     async def revoke(self, request: web.Request) -> web.Response:
         assert request.headers.get("Authorization") == f"Bearer {KEY_TOKEN}"
         assert request.match_info["kid"] == KEY_ID
+        self.user_agents.append(request.headers.get("User-Agent", ""))
         if self.revoke_fail > 0:
             self.revoke_fail -= 1
             return web.Response(status=500)
+        if self.revoke_404 > 0:
+            self.revoke_404 -= 1
+            return web.json_response({"error": "cannot find specified username"}, status=404)
         self.revoked.append(request.match_info["user"])
         return web.Response(status=204)
 
@@ -341,11 +347,16 @@ async def run() -> None:
             print("[PASS] two pastors together with a slow credential: exactly one host and one co-host"); n += 1
 
             # revoke: retried, and a credential that could not be revoked is swept at the next start
-            server.TURN_REVOKE_DELAYS = (0, 0.05, 0.05)
+            server.TURN_REVOKE_DELAYS = (0, 0.05, 0.05, 0.05)
+            # a brand-new credential answers 404 for a moment: keep trying, do not call it gone
+            server._TURN_ISSUED.add("fresh-404"); server._TURN_ISSUED_AT["fresh-404"] = __import__("time").time()
+            fake.revoke_404 = 2
+            assert await server._turn_revoke("fresh-404") and fake.revoked.count("fresh-404") == 1, fake.revoked
+            assert all(ua.startswith("alertness-meetings/") for ua in fake.user_agents), set(fake.user_agents)
             fake.revoke_fail = 2
             server._TURN_ISSUED.add("retry-me"); server._turn_issued_save()
             assert await server._turn_revoke("retry-me") and "retry-me" in fake.revoked
-            fake.revoke_fail = 3
+            fake.revoke_fail = 4
             server._TURN_ISSUED.add("stuck-one"); server._turn_issued_save()
             assert not await server._turn_revoke("stuck-one")
             import json as _json
