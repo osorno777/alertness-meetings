@@ -40,6 +40,8 @@
       lbl_admission: "Ingreso de Invitados:", admit_direct: "Admitir Directo", admit_waiting: "Sala de Espera",
       btn_start_now: "Iniciar Reunión", btn_join_now: "Unirse", btn_enter_guest: "Entrar a la reunión",
       need_name: "Escribe tu nombre para entrar.", other_room: "¿Te dieron otro código de sala?",
+      wants_present: "Quiero compartir páginas del himnario (pedir permiso al anfitrión)",
+      pres_photo: "📷 Fotografiar página", wants_present_badge: "pide presentar",
       upcoming_fixed: "Horarios Fijos y Programados", btn_add_sched: "+ Programar",
       active_rooms_now: "Salas Activas Ahora",
       sched_form_title: "Programar Reunión o Horario Fijo Recurrente",
@@ -132,6 +134,8 @@
       lbl_admission: "Guest Admission:", admit_direct: "Admit Directly", admit_waiting: "Waiting Room",
       btn_start_now: "Start Meeting", btn_join_now: "Join", btn_enter_guest: "Enter the meeting",
       need_name: "Type your name to enter.", other_room: "Were you given another meeting code?",
+      wants_present: "I want to share hymnal pages (ask the host for permission)",
+      pres_photo: "📷 Photograph a page", wants_present_badge: "asks to present",
       upcoming_fixed: "Upcoming & Fixed Schedule", btn_add_sched: "+ Schedule",
       active_rooms_now: "Active Rooms Right Now",
       sched_form_title: "Schedule a Meeting or Recurring Fixed Room",
@@ -432,7 +436,7 @@
     const jb = $("btnJoinRoom");
     if (jb) jb.textContent = state.hostAuthed ? tr("btn_join_now") : tr("btn_enter_guest");
     // an invitation link with ?room= keeps its code visible for guests too
-    $("fldRoomCode")?.classList.toggle("shown-for-guest", Boolean(($("inpRoomCode").value || "").trim()));
+    if (($("inpRoomCode").value || "").trim()) $("fldRoomCode")?.classList.add("shown-for-guest");
   }
 
   function updateSitePwField() {
@@ -1199,6 +1203,7 @@
         title: joinCfg.title,
         passcode: joinCfg.passcode,
         sitePassword: currentSitePw(),
+        wantsPresent: Boolean($("chkWantsPresent")?.checked) && !state.hostAuthed,
         waitingRoom: joinCfg.waitingRoom,
         hostToken: joinCfg.hostToken,
         muted: state.muted,
@@ -1257,6 +1262,7 @@
           : msg.code === "too_many_attempts"
           ? (state.brand === "bh" ? "Demasiados intentos. Espera unos minutos." : "Too many attempts. Please wait a few minutes.")
           : (state.brand === "bh" ? "Clave incorrecta." : "Incorrect passcode.");
+        if (msg.code === "bad_passcode") $("fldPasscode")?.classList.add("shown-for-guest");
         $("lobbyError").classList.remove("hidden");
         if (state.ws) state.ws.close();
         break;
@@ -1460,6 +1466,13 @@
 
       case "broadcast_notice":
         speakBroadcastNotice(msg.action, msg.destinations || []);
+        break;
+
+      case "present_request":
+        toast(state.brand === "bh"
+          ? `🎞️ ${msg.name} pide permiso para compartir páginas del himnario (botón 🎞️ junto a su nombre en Participantes).`
+          : `🎞️ ${msg.name} asks to share hymnal pages (🎞️ next to their name in Participants).`, 7000);
+        renderParticipants();
         break;
 
       case "presenter_token":
@@ -1883,6 +1896,7 @@
           ${p.isHost ? `<span class="status-pill info">★ ${tr("host")}</span>` : ""}
           ${p.isCoHost ? `<span class="status-pill cohost">☆ ${tr("cohost")}</span>` : ""}
           ${p.muted ? "🔇" : "🎙️"} ${p.videoOff ? "🚫" : "📷"} ${p.handRaised ? "✋" : ""} ${p.sharing ? "🖥️" : ""}
+          ${mod && p.wantsPresent ? `<span class="badge-warn" title="${escapeHtml(tr("wants_present_badge"))}">🎞️❓ ${escapeHtml(tr("wants_present_badge"))}</span>` : ""}
         </div>
         <div class="person-actions">
           ${!isMe ? `<button class="btn btn-ghost btn-xs" data-p-dm="${escapeHtml(p.peerId)}" title="${es ? "Mensaje privado" : "Direct Message"}">💬</button>` : ""}
@@ -2601,6 +2615,26 @@
     }
   }
 
+  async function photographPage() {
+    const track = state.rawStream && state.rawStream.getVideoTracks()[0];
+    if (!track) {
+      toast(state.brand === "bh" ? "Activa tu cámara para fotografiar la página." : "Turn your camera on to photograph the page.");
+      return;
+    }
+    const v = document.createElement("video");
+    v.muted = true; v.playsInline = true; v.srcObject = new MediaStream([track]);
+    try { await v.play(); } catch (_) {}
+    await new Promise((r) => setTimeout(r, 250));
+    const c = document.createElement("canvas");
+    c.width = v.videoWidth || 1280; c.height = v.videoHeight || 720;
+    c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+    v.srcObject = null;
+    const blob = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.92));
+    if (!blob) return;
+    const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, "");
+    await uploadRoomSlides([new File([blob], `himnario_${stamp}.jpg`, { type: "image/jpeg" })]);
+  }
+
   async function uploadRoomSlides(files) {
     if (!state.room || !files || !files.length) return;
     $("slideUploadStatus").textContent = state.brand === "bh" ? "Subiendo…" : "Uploading…";
@@ -3276,6 +3310,7 @@
     $("btnDiscardClip").addEventListener("click", discardChatClip);
 
     // Presenter Deck, Text/Hymn Overlay & Organ-Piano Synth controls
+    $("btnPresPhoto")?.addEventListener("click", photographPage);
     $("inpSlideFiles").addEventListener("change", (e) => {
       if (e.target.files && e.target.files.length) uploadRoomSlides(e.target.files);
       e.target.value = "";

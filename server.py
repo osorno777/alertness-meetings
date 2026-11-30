@@ -434,7 +434,8 @@ MAIN_ROOMS = {"bh": "reunion-bh", "alertness": "reunion-aai", "ab": "reunion-ab"
 # --- TURN relay (Cloudflare Realtime) for phones / strict networks ----------------------------------------------
 TURN_KEY_ID = (MP.read_dotenv_val("MEETINGS_TURN_KEY_ID") or "").strip()
 TURN_KEY_TOKEN = (MP.read_dotenv_val("MEETINGS_TURN_KEY_TOKEN") or "").strip()
-_TURN_CACHE: dict[str, Any] = {"servers": None, "until": 0.0}
+_TURN_CACHE: dict[str, Any] = {"servers": None, "until": 0.0, "fail_until": 0.0}
+_TURN_LOCK = asyncio.Lock()
 STUN_ONLY = [{"urls": ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"]}]
 
 
@@ -446,21 +447,32 @@ async def ice_servers() -> list[dict[str, Any]]:
     now = time.time()
     if _TURN_CACHE["servers"] and now < _TURN_CACHE["until"]:
         return _TURN_CACHE["servers"]
-    url = f"https://rtc.live.cloudflare.com/v1/turn/keys/{TURN_KEY_ID}/credentials/generate-ice-servers"
-    try:
-        import aiohttp as _ah
-        async with _ah.ClientSession(timeout=_ah.ClientTimeout(total=8)) as s:
-            async with s.post(url, json={"ttl": 14400}, headers={"Authorization": f"Bearer {TURN_KEY_TOKEN}"}) as r:
-                data = await r.json(content_type=None) if r.status in (200, 201) else {}
-        servers = data.get("iceServers")
-        if isinstance(servers, dict):
-            servers = [servers]
-        if isinstance(servers, list) and servers:
-            _TURN_CACHE.update(servers=servers, until=now + 7200)
-            return servers
-    except Exception:
-        pass
-    return STUN_ONLY
+    if now < _TURN_CACHE["fail_until"]:
+        return STUN_ONLY  # Cloudflare failed recently: do not slow every join down
+    async with _TURN_LOCK:  # one request at a time; the others reuse its result
+        now = time.time()
+        if _TURN_CACHE["servers"] and now < _TURN_CACHE["until"]:
+            return _TURN_CACHE["servers"]
+        url = f"https://rtc.live.cloudflare.com/v1/turn/keys/{TURN_KEY_ID}/credentials/generate-ice-servers"
+        status = None
+        try:
+            import aiohttp as _ah
+            async with _ah.ClientSession(timeout=_ah.ClientTimeout(total=3)) as s:
+                # 24 h credentials, reused for 12 h: anyone joining keeps a working relay for at least 12 h
+                async with s.post(url, json={"ttl": 86400}, headers={"Authorization": f"Bearer {TURN_KEY_TOKEN}"}) as r:
+                    status = r.status
+                    data = await r.json(content_type=None) if r.status in (200, 201) else {}
+            servers = data.get("iceServers")
+            if isinstance(servers, dict):
+                servers = [servers]
+            if isinstance(servers, list) and servers:
+                _TURN_CACHE.update(servers=servers, until=now + 43200)
+                return servers
+        except Exception as exc:
+            status = type(exc).__name__
+        _TURN_CACHE["fail_until"] = now + 60
+        print(f"[meetings] TURN credentials unavailable ({status}); using STUN only for 60 s", flush=True)
+        return STUN_ONLY
 
 
 def main_room(brand: str) -> str:
@@ -628,6 +640,7 @@ class Peer:
     screen_stream_id: str = ""
     speaking: bool = False
     vbg: str = "none"
+    wants_present: bool = False  # asked at login to share hymnal pages (a host/co-host decides)
 
     def public_info(self, room: Room) -> dict[str, Any]:
         return {
@@ -643,6 +656,7 @@ class Peer:
             "screenStreamId": self.screen_stream_id,
             "speaking": self.speaking,
             "vbg": self.vbg,
+            "wantsPresent": self.wants_present and not room.can_present(self.peer_id),
         }
 
 
@@ -808,6 +822,11 @@ async def admit_peer_to_room(room: Room, peer: Peer, make_host: bool = False) ->
     }, exclude=peer.peer_id)
     if room.is_moderator(peer.peer_id):
         await notify_host_waiting(room)
+    elif peer.wants_present and not room.can_present(peer.peer_id):
+        # tell the hosts/co-hosts once; granting stays a deliberate click (🎞️ next to the name)
+        for pid, p in list(room.peers.items()):
+            if room.is_moderator(pid):
+                await send_json(p.ws, {"type": "present_request", "peerId": peer.peer_id, "name": peer.name})
 
 
 def cleanup_empty_rooms() -> None:
@@ -1837,6 +1856,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     muted=bool(data.get("muted", False)),
                     video_off=bool(data.get("videoOff", False)),
                     vbg=str(data.get("vbg") or "none")[:32],
+                    wants_present=bool(data.get("wantsPresent")),
                 )
                 current_room = room
                 # Text chat and reactions stay per socket (a whole congregation can share one church Wi-Fi address);

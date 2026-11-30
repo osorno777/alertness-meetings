@@ -699,3 +699,7 @@ html[data-brand="bh"] .clock-card { background: linear-gradient(135deg, #2b2616,
   padding: 10px 16px; border-radius: 10px; background: #1e2d47; color: #fff;
   border: 1px solid rgba(255,255,255,.18); box-shadow: var(--shadow); font-size: .88rem; font-weight: 600;
 }
+
+/* "asks to present" marker in the participants list (John 29 Nov: hymnal-page helpers ask, hosts approve) */
+.badge-warn { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 10px; font-size: .75rem;
+  background: rgba(234, 179, 8, .18); color: #facc15; border: 1px solid rgba(234, 179, 8, .45); white-space: nowrap; }

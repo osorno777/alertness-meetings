@@ -112,6 +112,19 @@ async def run() -> None:
                         assert (await guest.post(f"{base}/api/auth/login", json={"password": pw})).status == 401
                         assert (await guest.post(f"{base}/api/rooms", json={"title": "x"}, headers={**BH, "Authorization": f"Bearer {pw}"})).status == 401
                     print("[PASS] entry password: no host/co-host by join token, WS message, login or Bearer"); n += 1
+
+                    # hymnal helper: asks at login, hosts are told, nothing is granted until a host clicks
+                    async with guest.ws_connect(f"{wsb}/ws", headers=BH) as hp:
+                        await hp.send_json({"type": "join", "room": "", "name": "Hermana Himnario", "sitePassword": GPW, "wantsPresent": True})
+                        hw = await hp.receive_json()
+                        await j.send_json({"type": "admit", "peerId": hw["peerId"]})
+                        hj = await recv_until(hp, "joined")
+                        assert hj["canPresent"] is False and hj.get("presenterToken") is None, "asking must not grant"
+                        req = await recv_until(j, "present_request")
+                        assert req["peerId"] == hw["peerId"] and req["name"] == "Hermana Himnario"
+                        await j.send_json({"type": "grant_presenter", "peerId": hw["peerId"]})
+                        assert (await recv_until(hp, "presenter_role"))["canPresent"] is True
+                    print("[PASS] hymnal helper: request reaches the hosts; rights only after a host grants"); n += 1
             await asyncio.sleep(0.3)
 
             # a meeting started from the schedule ('culto-adoracion'): a guest with an empty box finds it
