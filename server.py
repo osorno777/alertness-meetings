@@ -434,45 +434,78 @@ MAIN_ROOMS = {"bh": "reunion-bh", "alertness": "reunion-aai", "ab": "reunion-ab"
 # --- TURN relay (Cloudflare Realtime) for phones / strict networks ----------------------------------------------
 TURN_KEY_ID = (MP.read_dotenv_val("MEETINGS_TURN_KEY_ID") or "").strip()
 TURN_KEY_TOKEN = (MP.read_dotenv_val("MEETINGS_TURN_KEY_TOKEN") or "").strip()
-_TURN_CACHE: dict[str, Any] = {"servers": None, "until": 0.0, "fail_until": 0.0}
-_TURN_LOCK = asyncio.Lock()
+TURN_API_BASE = (MP.read_dotenv_val("MEETINGS_TURN_API_BASE") or "https://rtc.live.cloudflare.com").strip().rstrip("/")
+TURN_TTL = 86400  # 24 h; each admitted participant gets their own credential, revoked when they leave
+_TURN_STATE: dict[str, float] = {"fail_until": 0.0}
+_TURN_SEM = asyncio.Semaphore(4)  # at most 4 requests to Cloudflare at once
+_TURN_TASKS: set = set()
 STUN_ONLY = [{"urls": ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"]}]
 
 
-async def ice_servers() -> list[dict[str, Any]]:
-    """ICE servers for an admitted participant: Cloudflare TURN credentials (cached ~2 h of a 4 h TTL) when a TURN key
-    is configured, else STUN only. Never raises; the key itself never leaves the server."""
+def _turn_username(servers: list) -> str:
+    for s in servers:
+        if isinstance(s, dict) and isinstance(s.get("username"), str) and s["username"]:
+            return s["username"]
+    return ""
+
+
+async def ice_servers_for(peer: "Peer") -> list[dict[str, Any]]:
+    """ICE servers for ONE admitted participant: a fresh Cloudflare TURN credential (24 h) when a TURN key is
+    configured, else STUN only. The username is kept on the peer so it can be revoked when they leave. Never raises;
+    the key and its token never leave the server and are never logged."""
     if not (TURN_KEY_ID and TURN_KEY_TOKEN):
         return STUN_ONLY
-    now = time.time()
-    if _TURN_CACHE["servers"] and now < _TURN_CACHE["until"]:
-        return _TURN_CACHE["servers"]
-    if now < _TURN_CACHE["fail_until"]:
+    if time.time() < _TURN_STATE["fail_until"]:
         return STUN_ONLY  # Cloudflare failed recently: do not slow every join down
-    async with _TURN_LOCK:  # one request at a time; the others reuse its result
-        now = time.time()
-        if _TURN_CACHE["servers"] and now < _TURN_CACHE["until"]:
-            return _TURN_CACHE["servers"]
-        url = f"https://rtc.live.cloudflare.com/v1/turn/keys/{TURN_KEY_ID}/credentials/generate-ice-servers"
-        status = None
+    async with _TURN_SEM:
+        if time.time() < _TURN_STATE["fail_until"]:
+            return STUN_ONLY  # it failed while this join waited for a slot
+        url = f"{TURN_API_BASE}/v1/turn/keys/{TURN_KEY_ID}/credentials/generate-ice-servers"
+        status: Any = None
         try:
             import aiohttp as _ah
             async with _ah.ClientSession(timeout=_ah.ClientTimeout(total=3)) as s:
-                # 24 h credentials, reused for 12 h: anyone joining keeps a working relay for at least 12 h
-                async with s.post(url, json={"ttl": 86400}, headers={"Authorization": f"Bearer {TURN_KEY_TOKEN}"}) as r:
+                async with s.post(url, json={"ttl": TURN_TTL}, headers={"Authorization": f"Bearer {TURN_KEY_TOKEN}"}) as r:
                     status = r.status
                     data = await r.json(content_type=None) if r.status in (200, 201) else {}
-            servers = data.get("iceServers")
+            servers = data.get("iceServers") if isinstance(data, dict) else None
             if isinstance(servers, dict):
                 servers = [servers]
             if isinstance(servers, list) and servers:
-                _TURN_CACHE.update(servers=servers, until=now + 43200)
-                return servers
+                user = _turn_username(servers)
+                if user:
+                    peer.turn_username = user
+                    return servers
+                status = "no_username"
         except Exception as exc:
             status = type(exc).__name__
-        _TURN_CACHE["fail_until"] = now + 60
+        _TURN_STATE["fail_until"] = time.time() + 60
         print(f"[meetings] TURN credentials unavailable ({status}); using STUN only for 60 s", flush=True)
         return STUN_ONLY
+
+
+async def _turn_revoke(username: str) -> None:
+    url = f"{TURN_API_BASE}/v1/turn/keys/{TURN_KEY_ID}/credentials/{username}/revoke"
+    status: Any = None
+    try:
+        import aiohttp as _ah
+        async with _ah.ClientSession(timeout=_ah.ClientTimeout(total=5)) as s:
+            async with s.post(url, headers={"Authorization": f"Bearer {TURN_KEY_TOKEN}"}) as r:
+                status = r.status
+    except Exception as exc:
+        status = type(exc).__name__
+    if status not in (200, 204):
+        print(f"[meetings] TURN revoke failed ({status}); the credential expires within 24 h anyway", flush=True)
+
+
+def turn_release(peer: "Peer | None") -> None:
+    """Revoke this participant's TURN credential (left, kicked, meeting ended). Idempotent; runs in the background."""
+    if peer is None or not peer.turn_username or not (TURN_KEY_ID and TURN_KEY_TOKEN):
+        return
+    user, peer.turn_username = peer.turn_username, ""
+    task = asyncio.create_task(_turn_revoke(user))
+    _TURN_TASKS.add(task)
+    task.add_done_callback(_TURN_TASKS.discard)
 
 
 def main_room(brand: str) -> str:
@@ -641,6 +674,7 @@ class Peer:
     speaking: bool = False
     vbg: str = "none"
     wants_present: bool = False  # asked at login to share hymnal pages (a host/co-host decides)
+    turn_username: str = ""      # this participant's own TURN credential (revoked when they leave)
 
     def public_info(self, room: Room) -> dict[str, Any]:
         return {
@@ -796,6 +830,10 @@ async def admit_peer_to_room(room: Room, peer: Peer, make_host: bool = False) ->
     is_host = peer.peer_id == room.host_id
     is_cohost = peer.peer_id in room.cohost_ids
     can_pres = room.can_present(peer.peer_id)
+    ice = await ice_servers_for(peer)  # TURN only for admitted participants, one credential each
+    if room.peers.get(peer.peer_id) is not peer or peer.ws.closed:
+        turn_release(peer)  # they left while the credential was being made
+        return
     await send_json(peer.ws, {
         "type": "joined",
         "peerId": peer.peer_id,
@@ -808,7 +846,7 @@ async def admit_peer_to_room(room: Room, peer: Peer, make_host: bool = False) ->
         "peers": existing,
         "chat": room.chat[-100:],
         "whiteboard": room.wb_state(),
-        "iceServers": await ice_servers(),  # TURN only for admitted participants
+        "iceServers": ice,
         "slides": room.slides[-60:] if can_pres else [],
         "activeSlide": room.active_slide,
         "textOverlay": room.text_overlay,
@@ -989,6 +1027,33 @@ def _presenter_authorized(request: web.Request, room: Room) -> bool:
 
 
 MEDIA_MAX_PARTS = 10                    # files per upload request
+UPLOAD_PER_SEC = 1.0 / 10.0             # upload requests per address and room: one every 10 s ...
+UPLOAD_BURST = 12.0                     # ... after a burst of 12 (a helper photographing hymnal pages fits easily)
+IMAGE_MAX_PIXELS = 40_000_000           # a 40-megapixel photo; anything larger is refused (memory)
+
+
+def _strip_image_metadata_sync(path: Path, ext: str) -> None:
+    """Re-encode an uploaded photo from its pixels only: EXIF (GPS position, camera, time), XMP, ICC and PNG text
+    chunks are dropped. The EXIF orientation is applied first so a phone photo stays upright."""
+    from PIL import Image, ImageOps
+    with Image.open(path) as src:
+        if src.width * src.height > IMAGE_MAX_PIXELS:
+            raise ValueError("image_too_large")
+        im = ImageOps.exif_transpose(src)
+        jpeg = ext in (".jpg", ".jpeg")
+        if jpeg and im.mode not in ("RGB", "L"):
+            im = im.convert("RGB")
+        elif not jpeg and im.mode not in ("RGB", "RGBA", "L", "LA"):
+            im = im.convert("RGBA")
+        clean = Image.frombytes(im.mode, im.size, im.tobytes())  # pixels only, no info/exif carried over
+    tmp = path.with_suffix(path.suffix + ".clean")
+    if jpeg:
+        clean.save(tmp, "JPEG", quality=90)
+    elif ext == ".png":
+        clean.save(tmp, "PNG", optimize=True)
+    else:
+        clean.save(tmp, "WEBP", quality=90)
+    os.replace(tmp, path)
 MEDIA_MAX_ROOM_BYTES = 200 * 1024 * 1024  # all uploads of one room together
 PDF_MAX_PIXELS = 2000                    # longest side of a rendered PDF page
 
@@ -1066,6 +1131,8 @@ async def handle_upload_room_slide(request: web.Request) -> web.Response:
         raise web.HTTPNotFound()
     if not _presenter_authorized(request, room):
         raise web.HTTPUnauthorized(text=json.dumps({"error": "presenter_auth_required"}), content_type="application/json")
+    if not _shared_bucket(("upload", _client_ip(request), code), UPLOAD_PER_SEC, UPLOAD_BURST).take():
+        return web.json_response({"error": "upload_rate_limited", "retryAfter": int(1 / UPLOAD_PER_SEC)}, status=429)
     if len(room.slides) >= 60:
         return web.json_response({"error": "deck_limit_reached"}, status=400)
 
@@ -1114,6 +1181,13 @@ async def handle_upload_room_slide(request: web.Request) -> web.Response:
         if not _magic_ok(ext, head):
             tmp_path.unlink(missing_ok=True)
             return web.json_response({"error": "file_content_does_not_match_type", "file": raw_name[:80]}, status=400)
+        if ext in (".png", ".jpg", ".jpeg", ".webp"):
+            try:
+                await asyncio.to_thread(_strip_image_metadata_sync, tmp_path, ext)
+                total = tmp_path.stat().st_size
+            except Exception:
+                tmp_path.unlink(missing_ok=True)
+                return web.json_response({"error": "image_unreadable", "file": raw_name[:80]}, status=400)
         room_bytes += total
         if ext in (".png", ".jpg", ".jpeg", ".webp"):
             added.append({
@@ -1751,6 +1825,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
         _HOST_SOCKETS.add(ws)
     peer_id = secrets.token_hex(6)
     current_room: Room | None = None
+    my_peer: Peer | None = None  # whatever happens to the room, this socket's TURN credential is revoked at the end
     bucket = _Bucket(WS_RATE_PER_SEC, WS_RATE_BURST)
     chat_bucket = _Bucket(CHAT_RATE_PER_SEC, CHAT_RATE_BURST)  # replaced by the shared (address, room) bucket at join
     media_bucket = _Bucket(MEDIA_NOTE_PER_SEC, MEDIA_NOTE_BURST)
@@ -1858,6 +1933,8 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     vbg=str(data.get("vbg") or "none")[:32],
                     wants_present=bool(data.get("wantsPresent")),
                 )
+                turn_release(my_peer)
+                my_peer = peer
                 current_room = room
                 # Text chat and reactions stay per socket (a whole congregation can share one church Wi-Fi address);
                 # only the heavy voice/video notes share one allowance per address and room, sized for a few people.
@@ -2438,6 +2515,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
             elif mtype == "leave":
                 break
     finally:
+        turn_release(my_peer)
         _HOST_SOCKETS.discard(ws)
         _WS_OPEN[ip] -= 1
         if _WS_OPEN[ip] <= 0:
@@ -2448,6 +2526,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
             current_room.cohost_ids.discard(peer_id)
             current_room.presenter_ids.discard(peer_id)
             removed = current_room.peers.pop(peer_id, None)
+            turn_release(removed)
             if had_present:
                 await _rotate_presenter_token(current_room)  # a departed presenter's token stops working
             if removed:

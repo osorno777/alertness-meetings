@@ -26,3 +26,8 @@ if _reasons:
     sys.stderr.write("REFUSING TO RUN TESTS:\n  - " + "\n  - ".join(_reasons) +
                      "\nRun them from a clean clone or git worktree (see tests/_guard.py).\n")
     raise SystemExit(3)
+
+# The server also reads the workspace .env (C:\Alertness AI\.env), where the REAL Cloudflare TURN key lives once John
+# adds it: tests must never mint or revoke real credentials. Every TURN call goes to a closed local port instead
+# (tests that exercise TURN point server.TURN_API_BASE at their own fake Cloudflare).
+os.environ["MEETINGS_TURN_API_BASE"] = "http://127.0.0.1:9"

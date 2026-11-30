@@ -71,11 +71,7 @@ async def run() -> None:
                 jj = await recv_until(j, "joined"); assert jj["isHost"] is True
                 # TURN: without a key only STUN is handed out; the key itself is never in any message
                 assert jj["iceServers"] == server.STUN_ONLY, jj["iceServers"]
-                server.TURN_KEY_ID, server.TURN_KEY_TOKEN = "kid-placeholder", "tok-placeholder-secret"
-                server._TURN_CACHE.update(servers=[{"urls": ["turn:turn.example:3478"], "username": "u", "credential": "c"}], until=9e12)
-                assert (await server.ice_servers())[0]["urls"] == ["turn:turn.example:3478"]
-                server.TURN_KEY_ID, server.TURN_KEY_TOKEN = "", ""
-                server._TURN_CACHE.update(servers=None, until=0.0)
+                # (per-participant TURN credentials and their revocation: tests/test_ab1554.py)
                 r2 = await (await valentin.post(f"{base}/api/rooms", json={"title": "Culto"}, headers=BH)).json()
                 assert r2["room"]["code"] == "reunion-bh" and r2["existing"] is True, r2
                 async with valentin.ws_connect(f"{wsb}/ws", headers=BH) as v:
