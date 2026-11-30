@@ -1411,7 +1411,9 @@ async def handle_create_room(request: web.Request) -> web.Response:
         code=code,
         title=title,
         brand=brand,
-        passcode=str(data.get("passcode") or "").strip()[:32],
+        # the site's main room never has a passcode: the entry password (BH2027) is the only key (29 Nov 22:5x: a
+        # browser auto-filled the passcode box and nobody could enter)
+        passcode="" if code in MAIN_ROOMS.values() else str(data.get("passcode") or "").strip()[:32],
         waiting_room=bool(data.get("waitingRoom", True)),
     )
     ROOMS[code] = room
@@ -2021,7 +2023,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                         code=code,
                         title=title or {"bh": "Reunión Bautistas Históricos", "ab": "Alertness Books Meeting"}.get(brand, "Alertness Meeting"),
                         brand=brand,
-                        passcode=passcode,
+                        passcode="" if code in MAIN_ROOMS.values() else passcode[:32],
                         waiting_room=bool(data.get("waitingRoom", True)),
                     )
                     ROOMS[code] = room

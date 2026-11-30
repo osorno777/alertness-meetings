@@ -64,8 +64,10 @@ async def run() -> None:
             print("[PASS] guest before any host: room_not_found (page retries), no host prompt"); n += 1
 
             # both pastors press Iniciar with an EMPTY box -> the same main room
-            r1 = await (await john.post(f"{base}/api/rooms", json={"title": "Culto"}, headers=BH)).json()
+            # an auto-filled passcode box must never lock the main room (29 Nov 22:5x)
+            r1 = await (await john.post(f"{base}/api/rooms", json={"title": "Culto", "passcode": "autofilled"}, headers=BH)).json()
             assert r1["room"]["code"] == "reunion-bh", r1
+            assert server.ROOMS["reunion-bh"].passcode == "", "the main room must not take a passcode"
             async with john.ws_connect(f"{wsb}/ws", headers=BH) as j:
                 await j.send_json({"type": "join", "room": r1["room"]["code"], "name": "Pastor John", "hostToken": r1["hostToken"]})
                 jj = await recv_until(j, "joined"); assert jj["isHost"] is True
