@@ -762,3 +762,10 @@ html[data-brand="bh"] .clock-card { background: linear-gradient(135deg, #2b2616,
 /* v2.4g: the one-time subtitle language question */
 .cap-ask { background: rgba(56, 189, 248, .12); border: 1px solid rgba(56, 189, 248, .45); border-radius: 8px;
   padding: 8px 10px; margin: 0 0 10px; font-size: .9rem; line-height: 1.35; }
+
+/* v2.4j: other languages I speak (checkbox pull-down) */
+.cap-also { margin: 0 0 8px; }
+.cap-also summary { cursor: pointer; font-size: .9rem; padding: 6px 0; }
+.cap-also-list { max-height: 180px; overflow-y: auto; display: grid; grid-template-columns: 1fr 1fr; gap: 2px 10px; padding: 4px 0; }
+.cap-also-list .check-row { font-size: .85rem; }
+@media (max-width: 420px) { .cap-also-list { grid-template-columns: 1fr; } }

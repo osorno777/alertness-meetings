@@ -332,6 +332,23 @@ async def run() -> None:
             assert len(w) == whisper_before + 1 and w[-1]["body"].get("language") == "zh" and len([c for c in fake.calls if "nova" in c["model"]]) == 1
             assert cz["lang"] == "zh", cz
             print("[PASS] fast subtitles: a Mandarin speaker goes to Whisper (Nova-3 'multi' has no Chinese)"); n += 1
+
+            # --- John 30 Nov 19:2x: native + other languages; every reader gets HIS language -----------------------------
+            await j.send_json({"type": "caption_prefs", "speak": "es", "also": ["en", "it", "xx", "es", "en"]})
+            await p.send_json({"type": "caption_prefs", "read": "es"})
+            await asyncio.sleep(2.3)
+            assert server.ROOMS[code].peers[jj["peerId"]].cap_also == ("en", "it"), server.ROOMS[code].peers[jj["peerId"]].cap_also
+            fake.stt_lang = "pt"; fake.stt_text = "Bem-vindos irmaos"  # a wrong detection outside his languages
+            fake.mt_pairs.clear()
+            r = await anon.post(cap_url, data=tone, headers={**BH, "X-Peer-Id": jj["peerId"], "X-Cap-Ticket": jj["capTicket"]})
+            assert r.status == 200, (r.status, await r.text())
+            cm = await recv_until(ph, "caption")
+            nv = [c for c in fake.calls if "nova" in c["model"]][-1]
+            assert nv["body"]["query"].get("language") == "multi", nv
+            assert cm["lang"] == "es" and set(cm["tr"]) == {"bn", "es"}, cm
+            assert {t for _, t in fake.mt_pairs} == {"Bengali", "Spanish"} and all(s.startswith("Spanish / English / Italian") for s, _ in fake.mt_pairs), fake.mt_pairs
+            print("[PASS] languages: native ES + EN/IT ticked -> Nova 'multi'; a wrong 'PT' guess falls back to ES; the Spanish reader gets a Spanish line too"); n += 1
+            server.AI_STT_MODEL = "@cf/openai/whisper-large-v3-turbo"
             server.AI_STT_MODEL = "@cf/openai/whisper-large-v3-turbo"
 
             server._cap_day_load()

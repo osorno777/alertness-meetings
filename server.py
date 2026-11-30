@@ -883,7 +883,8 @@ async def caption_phrase(room: "Room", peer: "Peer", raw: bytes) -> str:
         peer.cap_audio = _Bucket(CAPTION_AUDIO_PER_SEC, CAPTION_AUDIO_BURST)
     if not peer.cap_audio.take(secs):
         return "rate_limited"  # more audio than anyone can speak: never sent to Cloudflare
-    use_nova = "nova" in AI_STT_MODEL and (not peer.cap_speak or peer.cap_speak in NOVA_LANGS)
+    spoken = [x for x in (peer.cap_speak, *peer.cap_also) if x]  # native first, then the others he ticked
+    use_nova = "nova" in AI_STT_MODEL and all(x in NOVA_LANGS for x in spoken)
     stt_est = secs / 60.0 * (NOVA_NEURONS_PER_MIN if use_nova else STT_NEURONS_PER_MIN)
     if not _cap_charge(room.code, stt_est):
         return "daily_cap"
@@ -894,33 +895,38 @@ async def caption_phrase(room: "Room", peer: "Peer", raw: bytes) -> str:
         t_stt = time.time()
         res = None
         if use_nova:
-            q = "punctuate=true&smart_format=true&language=" + (peer.cap_speak or "multi")
+            q = "punctuate=true&smart_format=true&language=" + (spoken[0] if len(spoken) == 1 else "multi")
             res = await _ai_run_raw(AI_STT_MODEL, q, wav, "audio/wav", timeout=12)
             if res is not None:
                 text, src = _nova_text(res)
                 u = res.get("usage") if isinstance(res.get("usage"), dict) else {}
                 if float(u.get("neurons") or 0) > stt_est:
                     _cap_charge(room.code, float(u["neurons"]) - stt_est, force=True)
-                src = src or peer.cap_speak or ""
+                src = src or (spoken[0] if spoken else "")
         if res is None:  # Whisper: languages Nova does not know, or Nova failed
             stt_model = AI_STT_FALLBACK if "nova" in AI_STT_MODEL else AI_STT_MODEL
             stt_in: dict[str, Any] = {"audio": base64.b64encode(wav).decode("ascii"), "task": "transcribe", "vad_filter": True}
-            if peer.cap_speak:
-                stt_in["language"] = peer.cap_speak
+            if len(spoken) == 1:
+                stt_in["language"] = spoken[0]
             res = await _ai_run(stt_model, stt_in, timeout=20)
             if res is None:
                 _CAP_FAIL["until"] = time.time() + 30
                 return "unavailable"
             text = str(res.get("text") or "")
             info = res.get("transcription_info") if isinstance(res.get("transcription_info"), dict) else {}
-            src = _cap_lang(info.get("language")) or peer.cap_speak or ""
+            src = _cap_lang(info.get("language")) or (spoken[0] if spoken else "")
         text = re.sub(r"\s+", " ", text).strip()[:600]
         stt_ms = int((time.time() - t_stt) * 1000)
+        if spoken and src not in spoken:
+            src = spoken[0]  # detection outside the languages he declared: trust his native language
         if not text or _CAP_JUNK.match(text):
             return "silence"
         if peer.gone or room.peers.get(peer.peer_id) is not peer:
             return "left"
-        targets = sorted({p.cap_read for p in room.peers.values() if p.cap_read and p.cap_read != src})
+        # John 30 Nov: every reader gets HIS language. Only a speaker who declared exactly ONE language is trusted to be
+        # in it already; otherwise the translator also gets that reader's language (it leaves text already in it alone)
+        sure = len(spoken) == 1 and src == spoken[0]
+        targets = sorted({p.cap_read for p in room.peers.values() if p.cap_read and not (sure and p.cap_read == src)})
         tr: dict[str, str] = {}
         llm = "m2m100" not in AI_MT_MODEL
         # estimate per language: Llama 3.3 70B fast measured 7.6 (en) - 28 (bn) neurons for a 110-character phrase
@@ -928,14 +934,19 @@ async def caption_phrase(room: "Room", peer: "Peer", raw: bytes) -> str:
         t_mt = time.time()
         if targets and not _cap_charge(room.code, len(targets) * est_each):
             targets = []  # over the ceiling: the original line is still shown
-        if src and targets:
+        if targets:
+            src_name = (CAPTION_LANG_NAMES.get(src, src) if src else "the speaker's language")
+            if len(spoken) > 1:
+                src_name = " / ".join(CAPTION_LANG_NAMES.get(x, x) for x in ([src] + [x for x in spoken if x != src]))
+
             def _mt_payload(t: str) -> dict[str, Any]:
                 if not llm:
-                    return {"text": text, "source_lang": src, "target_lang": t}
+                    return {"text": text, "source_lang": src or "en", "target_lang": t}
                 return {"messages": [
-                    {"role": "system", "content": f"You translate live church-meeting speech from {CAPTION_LANG_NAMES.get(src, src)} "
+                    {"role": "system", "content": f"You translate live church-meeting speech from {src_name} "
                                                   f"into {CAPTION_LANG_NAMES.get(t, t)}. Output ONLY the complete translation, "
-                                                  "nothing else. Keep names and Bible references accurate."},
+                                                  "nothing else. Keep names and Bible references accurate. If the text is "
+                                                  f"already in {CAPTION_LANG_NAMES.get(t, t)}, output it unchanged."},
                     {"role": "user", "content": text}],
                     "max_tokens": min(600, 60 + len(text) * 2), "temperature": 0.1}
             outs = await asyncio.gather(*[_ai_run(AI_MT_MODEL, _mt_payload(t), timeout=20) for t in targets])
@@ -1336,6 +1347,7 @@ class Peer:
     gone: bool = False           # the socket's handler has finished (set first thing in its cleanup)
     addr: str = ""               # rate-limit key of the connection (per-address TURN allowance)
     cap_read: str = ""           # subtitle language this person reads ("" = subtitles off)
+    cap_also: tuple = ()         # other languages this person may speak (John 30 Nov)
     cap_speak: str = ""          # language this person speaks ("" = detect it)
     cap_ticket: str = field(default_factory=lambda: secrets.token_urlsafe(18))  # authorises this person's audio posts
     cap_bucket: Any = None
@@ -2848,6 +2860,9 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                         peer.cap_read = _cap_lang(data.get("read"))
                     if "speak" in data:
                         peer.cap_speak = _cap_lang(data.get("speak"))
+                    if "also" in data:
+                        al = data.get("also") if isinstance(data.get("also"), list) else []
+                        peer.cap_also = tuple(dict.fromkeys(x for x in (_cap_lang(v) for v in al[:12]) if x and x != peer.cap_speak))[:6]
                     after = captions_state(current_room)
                     if after != before:
                         await broadcast(current_room, {"type": "captions_state", "captions": after})
