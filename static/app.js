@@ -1404,7 +1404,9 @@
         break;
 
       case "chat_blocked":
-        if (msg.reason === "rate_limited" || msg.reason === "recipient_left" || msg.reason === "media_rate_limited") {
+        if (msg.reason === "media_rejected") {
+          toast(state.brand === "bh" ? "La nota no se pudo enviar (formato o tamaño). Prueba una más corta, o envíala por WhatsApp." : "The note could not be sent (format or size). Try a shorter one, or send it by WhatsApp.", 6000);
+        } else if (msg.reason === "rate_limited" || msg.reason === "recipient_left" || msg.reason === "media_rate_limited") {
           toast(state.brand === "bh"
             ? (msg.reason === "rate_limited" ? "Vas muy rápido: espera un momento."
               : msg.reason === "media_rate_limited" ? "Una nota de voz o video cada 20 segundos." : "Esa persona ya salió; el mensaje no se envió.")
@@ -2685,22 +2687,49 @@
     $("chatMediaPlayer").innerHTML = "";
   }
 
+  // A format this browser can really record. MP4/AAC first: it plays on iPhones, Android and computers and WhatsApp
+  // accepts it (John 29 Nov: WhatsApp refused Pamela's WebM note as 'formato incompatible'). None = browser default.
+  function pickClipMime(kind) {
+    const list = kind === "video"
+      ? ["video/mp4;codecs=avc1,mp4a.40.2", "video/mp4", "video/webm;codecs=vp8,opus", "video/webm"]
+      : ["audio/mp4;codecs=mp4a.40.2", "audio/mp4", "audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"];
+    try { return list.find((m) => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || ""; } catch (_) { return ""; }
+  }
+
+  // Record from copies of the tracks the call already uses (John 29 Nov: Pamela's voice notes recorded nothing; a
+  // second microphone capture on a phone can come back silent or silence the call). A muted call mic still records:
+  // the copy is switched on, and the call itself stays muted.
+  async function clipSourceStream(kind) {
+    const raw = state.rawStream;
+    const a = raw && raw.getAudioTracks().find((t) => t.readyState === "live");
+    const v = raw && raw.getVideoTracks().find((t) => t.readyState === "live");
+    if (a && (kind !== "video" || v)) {
+      const tracks = [a.clone()];
+      if (kind === "video") tracks.push(v.clone());
+      tracks.forEach((t) => { t.enabled = true; });
+      return new MediaStream(tracks);
+    }
+    return navigator.mediaDevices.getUserMedia(
+      kind === "video" ? { audio: true, video: { width: { ideal: 480 }, height: { ideal: 270 }, frameRate: { ideal: 15 } } } : { audio: true }
+    );
+  }
+
   async function toggleChatClipRec(kind) {
     if (state.clipRecorder && state.clipRecorder.state === "recording") {
       state.clipRecorder.stop();
       return;
     }
     discardChatClip();
+    let stage = "mic";
     try {
-      const stream = await navigator.mediaDevices.getUserMedia(
-        kind === "video" ? { audio: true, video: { width: { ideal: 480 }, height: { ideal: 270 }, frameRate: { ideal: 15 } } } : { audio: true }
-      );
+      const stream = await clipSourceStream(kind);
+      stage = "rec";
       state.clipStream = stream;
       state.clipKind = kind;
       state.clipChunks = [];
-      const opts = kind === "video"
-        ? { mimeType: MediaRecorder.isTypeSupported("video/webm;codecs=vp8,opus") ? "video/webm;codecs=vp8,opus" : "video/webm", videoBitsPerSecond: 140_000, audioBitsPerSecond: 24_000 }
-        : { mimeType: MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "audio/webm", audioBitsPerSecond: 24_000 };
+      const mimeType = pickClipMime(kind);
+      const opts = kind === "video" ? { videoBitsPerSecond: 140_000, audioBitsPerSecond: 24_000 } : { audioBitsPerSecond: 24_000 };
+      if (mimeType) opts.mimeType = mimeType;
       const mr = new MediaRecorder(stream, opts);
       state.clipRecorder = mr;
       mr.ondataavailable = (e) => { if (e.data && e.data.size > 0) state.clipChunks.push(e.data); };
@@ -2708,8 +2737,12 @@
         clearInterval(state.clipTimerId);
         $("chatClipRecBadge").classList.add("hidden");
         if (state.clipStream) { state.clipStream.getTracks().forEach((t) => t.stop()); state.clipStream = null; }
-        const mime = kind === "video" ? "video/webm" : "audio/webm";
+        const mime = (mr.mimeType || (state.clipChunks[0] && state.clipChunks[0].type) || (kind === "video" ? "video/webm" : "audio/webm")).split(";")[0];
         const blob = new Blob(state.clipChunks, { type: mime });
+        if (!blob.size) {
+          toast(state.brand === "bh" ? "La nota quedó vacía; inténtalo otra vez (mantén la página abierta mientras grabas)." : "The note came out empty; try again.", 5000);
+          return;
+        }
         state.clipBlob = blob;
         const url = URL.createObjectURL(blob);
         $("chatMediaPlayer").innerHTML = kind === "video"
@@ -2727,15 +2760,24 @@
         $("chatClipRecBadge").textContent = `● ${fmtDuration(elap)}`;
         if (elap >= maxSec && mr.state === "recording") mr.stop();
       }, 500);
-    } catch (_) {
-      toast(state.brand === "bh" ? "Permite acceso a micrófono/cámara para grabar nota." : "Allow mic/camera access to record clip.");
+    } catch (err) {
+      if (state.clipStream) { state.clipStream.getTracks().forEach((t) => t.stop()); state.clipStream = null; }
+      const denied = stage === "mic" && err && (err.name === "NotAllowedError" || err.name === "SecurityError");
+      toast(state.brand === "bh"
+        ? (denied ? "Permite acceso al micrófono/cámara para grabar la nota." : "Este navegador no pudo grabar la nota (" + ((err && err.name) || "error") + ").")
+        : (denied ? "Allow mic/camera access to record the note." : "This browser could not record the note (" + ((err && err.name) || "error") + ")."), 5000);
     }
+  }
+
+  function clipExt() {
+    const t = (state.clipBlob && state.clipBlob.type) || "";
+    return t.includes("mp4") ? (state.clipKind === "video" ? "mp4" : "m4a") : t.includes("ogg") ? "ogg" : "webm";
   }
 
   function sendClipToChat() {
     if (!state.clipBlob || !state.clipKind) return;
-    if (state.clipBlob.size > 160_000) {
-      toast(state.brand === "bh" ? "Nota muy grande para chat en vivo (>160 KB): usa Guardar o WhatsApp/Telegram." : "Clip too large for live chat (>160 KB): use Save or WhatsApp/Telegram.", 4500);
+    if (state.clipBlob.size > 640_000) {
+      toast(state.brand === "bh" ? "Nota muy larga para el chat: graba una más corta, o usa Guardar o WhatsApp/Telegram." : "Note too long for the chat: record a shorter one, or use Save or WhatsApp/Telegram.", 6000);
       return;
     }
     const reader = new FileReader();
@@ -2755,7 +2797,7 @@
 
   function saveClipLocal() {
     if (!state.clipBlob) return;
-    const ext = "webm";
+    const ext = clipExt();
     const a = document.createElement("a");
     a.href = URL.createObjectURL(state.clipBlob);
     a.download = `${state.clipKind || "clip"}-${Date.now()}.${ext}`;
@@ -2767,7 +2809,7 @@
     const room = state.room;
     const invite = room ? buildFullInviteText(room.title, room.code, "", state.brand) : "";
     const note = ($("inpChat").value.trim() ? $("inpChat").value.trim() + "\n\n" : "") + invite;
-    const fname = `${state.clipKind || "voice"}-${Date.now()}.webm`;
+    const fname = `${state.clipKind || "voice"}-${Date.now()}.${clipExt()}`;
     try {
       const file = new File([state.clipBlob], fname, { type: state.clipBlob.type || "audio/webm" });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {

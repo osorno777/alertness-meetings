@@ -181,6 +181,18 @@ async def run() -> None:
                 assert g0["body"] == {"ttl": 86400} and g0["auth"] == f"Bearer {KEY_TOKEN}" and g0["kid"] == KEY_ID, g0
                 print("[PASS] TURN: the host gets its own credential (ttl 86400 = 24 h, Bearer key, server side only)"); n += 1
 
+                # voice notes (Pamela 29 Nov): a refused note says so and never turns into a bare text message
+                await j.send_json({"type": "chat", "text": "🎙️ Audio", "media": {"kind": "audio", "dataUrl": "data:text/html;base64,PGI+"}})
+                assert (await recv_until(j, "chat_blocked"))["reason"] == "media_rejected"
+                big = "data:audio/mp4;base64," + "A" * (server.MEDIA_NOTE_MAX_CHARS + 10)
+                await j.send_json({"type": "chat", "text": "x", "media": {"kind": "audio", "dataUrl": big}})
+                assert (await recv_until(j, "chat_blocked"))["reason"] == "media_rejected"
+                ok_note = "data:audio/mp4;base64," + "A" * 600_000  # a phone-sized note fits (and the socket stays open)
+                await j.send_json({"type": "chat", "text": "🎙️ Audio", "media": {"kind": "audio", "dataUrl": ok_note}})
+                got = await recv_until(j, "chat")
+                assert got["message"]["media"]["dataUrl"].startswith("data:audio/mp4"), got["message"].keys()
+                print("[PASS] voice notes: a 600 KB phone note is delivered; a wrong type or oversize says 'not sent'"); n += 1
+
                 # a guest in the WAITING ROOM gets no credential and no Cloudflare call is made for them
                 async with guest.ws_connect(f"{wsb}/ws", headers=BH) as g:
                     await g.send_json({"type": "join", "room": code, "name": "Pamela", "sitePassword": GPW, "wantsPresent": True})

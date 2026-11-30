@@ -199,6 +199,7 @@ CHAT_RATE_PER_SEC = 2.0        # chat + reactions per peer
 CHAT_RATE_BURST = 10.0
 MEDIA_NOTE_PER_SEC = 1.0 / 20.0  # one voice/video note per 20 s per person ...
 MEDIA_NOTE_BURST = 2.0           # ... with a burst of 2
+MEDIA_NOTE_MAX_CHARS = 900_000   # a voice/video note as a data URL (~650 KB of audio)
 _WS_OPEN: dict[str, int] = defaultdict(int)
 
 
@@ -1951,7 +1952,8 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
     def ws_host_now() -> bool:
         return ws_authed_host_at_connect and ws_generation == HOST_GENERATION
 
-    ws = web.WebSocketResponse(heartbeat=25.0, max_msg_size=256 * 1024)
+    # 1 MB: a phone voice note (~600 KB as text) must fit; a bigger message would CLOSE the socket (drop the person)
+    ws = web.WebSocketResponse(heartbeat=25.0, max_msg_size=1024 * 1024)
     await ws.prepare(request)
     _WS_OPEN[ip] += 1
     if ws_authed_host_at_connect:
@@ -2203,12 +2205,17 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 if isinstance(media_in, dict):
                     kind = str(media_in.get("kind") or "")
                     durl = str(media_in.get("dataUrl") or "")
-                    # Strict data-URL allowlist & size cap (fits well inside 256 KB WS frame limit)
-                    if kind in ("audio", "video") and len(durl) <= 220_000 and re.fullmatch(
+                    # Strict data-URL allowlist & size cap (John 29 Nov: Pamela's phone note never arrived: phones
+                    # record above the asked bitrate, so a few seconds passed the old 220 KB cap)
+                    if kind in ("audio", "video") and len(durl) <= MEDIA_NOTE_MAX_CHARS and re.fullmatch(
                         r"data:(?:audio|video)/(?:webm|ogg|mp4)(?:;[A-Za-z0-9.=,\-\s]+)?;base64,[A-Za-z0-9+/=]+",
                         durl,
                     ):
                         media_clean = {"kind": kind, "dataUrl": durl}
+                if isinstance(media_in, dict) and not media_clean:
+                    # never fall back to a bare '🎙️ Audio' text: say the note was not sent
+                    await send_json(ws, {"type": "chat_blocked", "reason": "media_rejected"})
+                    continue
                 if media_clean and not media_bucket.take():
                     await send_json(ws, {"type": "chat_blocked", "reason": "media_rate_limited"})
                     continue
