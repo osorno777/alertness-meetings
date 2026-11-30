@@ -2028,6 +2028,10 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
             if not isinstance(data, dict):
                 continue
             mtype = data.get("type")
+            if size > WS_BIG_MAX and mtype != "chat":
+                # the chat prefix passed, but the parsed type differs (e.g. a repeated "type" key): not a note
+                await ws.close(code=1009, message=b"message too big")
+                break
             if mtype in ("chat", "reaction") and not chat_bucket.take():
                 await send_json(ws, {"type": "chat_blocked", "reason": "rate_limited"})
                 continue

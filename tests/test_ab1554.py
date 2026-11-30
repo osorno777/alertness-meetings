@@ -355,6 +355,12 @@ async def run() -> None:
                 await fh.send_json({"type": "ice", "to": "nobody", "candidate": {"candidate": "a" * 100_000}})
                 await until_closed(fh)
                 assert fh.close_code == 1009, fh.close_code
+            async with john.ws_connect(f"{wsb}/ws", headers=BH) as fh2:  # a repeated "type" key cannot borrow the chat exemption
+                await fh2.send_json({"type": "join", "room": "frames-test", "name": "Host", "hostToken": rft["hostToken"]})
+                await recv_until(fh2, "joined")
+                await fh2.send_str('{"type":"chat","x":"' + "a" * 100_000 + '","type":"wb_stroke"}')
+                await until_closed(fh2)
+                assert fh2.close_code == 1009, fh2.close_code
             print("[PASS] review HIGH: 9 KB before admission and a 100 KB signalling frame close the socket (1009)"); n += 1
 
             # review (b) caveat: the main room's brand comes from its code, so its entry password always applies
