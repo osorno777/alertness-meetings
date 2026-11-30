@@ -2474,7 +2474,7 @@
   const CAP_LANGS = [
     ["en", "English"], ["es", "Español"], ["it", "Italiano"], ["pt", "Português"], ["fr", "Français"],
     ["bn", "বাংলা (Bengali)"], ["hi", "हिन्दी (Hindi)"], ["ur", "اردو (Urdu)"], ["ml", "മലയാളം (Malayalam)"],
-    ["ko", "한국어 (Korean)"], ["yo", "Yorùbá"], ["sw", "Kiswahili"], ["ln", "Lingála"], ["am", "አማርኛ (Amharic)"], ["af", "Afrikaans"], ["id", "Bahasa Indonesia"], ["vi", "Tiếng Việt (Vietnamese)"], ["ar", "العربية (Arabic)"], ["fa", "فارسی (Persian)"],
+    ["ko", "한국어 (Korean)"], ["yo", "Yorùbá"], ["sw", "Kiswahili"], ["ln", "Lingála"], ["am", "አማርኛ (Amharic)"], ["af", "Afrikaans"], ["id", "Bahasa Indonesia"], ["vi", "Tiếng Việt (Vietnamese)"], ["ar", "العربية (Arabic)"], ["fa", "فارسی (Persian)"], ["zh", "中文 (普通话 Mandarin)"], ["ja", "日本語 (Japanese)"],
   ];
   const cap = { timer: null, ctx: null, an: null, buf: null, ms: null, track: null, srcId: "", rec: null, recStart: 0,
                 lastVoice: 0, voicedMs: 0, floor: 0.01, inFlight: 0, pausedUntil: 0 };
@@ -2536,7 +2536,8 @@
     const same = msg.lang && msg.lang === state.capRead;
     const txt = same ? msg.text : ((msg.tr && msg.tr[state.capRead]) || msg.text);
     const tag = (!same && !(msg.tr && msg.tr[state.capRead]) && msg.lang) ? msg.lang.toUpperCase() : "";
-    state.capLines.push({ name: msg.name || "", text: txt, tag, at: Date.now() });
+    const ms = isModerator() && msg.ms ? (msg.ms / 1000).toFixed(1) + " s" : "";
+    state.capLines.push({ name: msg.name || "", text: txt, tag, ms, at: Date.now() });
     state.capLines = state.capLines.slice(-2);
     capRender();
     setTimeout(capRender, 9500);
@@ -2548,7 +2549,7 @@
     const now = Date.now();
     state.capLines = state.capLines.filter((l) => now - l.at < 9000);
     bar.innerHTML = state.capLines.map((l) =>
-      `<div class="caption-line" dir="auto"><b>${escapeHtml(l.name)}:</b>${escapeHtml(l.text)}${l.tag ? `<small>(${escapeHtml(l.tag)})</small>` : ""}</div>`).join("");
+      `<div class="caption-line" dir="auto"><b>${escapeHtml(l.name)}:</b>${escapeHtml(l.text)}${l.tag ? `<small>(${escapeHtml(l.tag)})</small>` : ""}${l.ms ? `<small class="cap-ms">⏱ ${escapeHtml(l.ms)}</small>` : ""}</div>`).join("");
     bar.classList.toggle("hidden", !state.capLines.length);
   }
 
@@ -2619,7 +2620,8 @@
       if (!cap.rec) capBegin();
       cap.voicedMs += 100;
     }
-    if (cap.rec && (now - cap.lastVoice > 800 || now - cap.recStart > 12000)) capEnd();
+    // John 30 Nov 'faster': a phrase ends after 0.6 s of silence (was 0.8 s) or at 8 s (was 12 s)
+    if (cap.rec && (now - cap.lastVoice > 600 || now - cap.recStart > 8000)) capEnd();
   }
 
   function capMime() {
@@ -3696,8 +3698,10 @@
     $("selCapLobby").addEventListener("change", (e) => { capStore("capAsked", "1"); capSetPrefs(e.target.value, undefined); });
     $("selCapLobbySpeak").addEventListener("change", (e) => { capStore("capAsked", "1"); capSetPrefs(undefined, e.target.value); });
     $("btnCapDone").addEventListener("click", () => { $("popCaptions").classList.add("hidden"); $("capPopAsk").classList.add("hidden"); });
-    $("selCapRead").addEventListener("change", (e) => capSetPrefs(e.target.value, undefined));
-    $("selCapSpeak").addEventListener("change", (e) => capSetPrefs(undefined, e.target.value));
+    // John 30 Nov: the Subtitles menu closes as soon as a choice is made (one tap on Subtitles reopens it)
+    const capCloseSoon = () => setTimeout(() => { $("popCaptions").classList.add("hidden"); $("capPopAsk").classList.add("hidden"); }, 250);
+    $("selCapRead").addEventListener("change", (e) => { capStore("capAsked", "1"); capSetPrefs(e.target.value, undefined); capCloseSoon(); });
+    $("selCapSpeak").addEventListener("change", (e) => { capStore("capAsked", "1"); capSetPrefs(undefined, e.target.value); capCloseSoon(); });
     $("btnCaptions").addEventListener("click", () => { capFillSelects(); $("capPopAsk").classList.add("hidden"); togglePopover("popCaptions"); });
     fetch("/api/health").then((r) => r.json()).then((h) => { state.capsAvailable = Boolean(h.captions); capUpdateUI(); }).catch(() => {});
     $("btnStopLiveStream").addEventListener("click", () => {
