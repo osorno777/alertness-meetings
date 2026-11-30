@@ -195,6 +195,11 @@ MAX_WAITING_PER_ROOM = 50
 MAX_WS_PER_IP = 30             # concurrent sockets from one address (carrier NAT / church Wi-Fi share one)
 WS_RATE_PER_SEC = 60.0         # signalling/whiteboard messages per peer (ICE bursts fit in the bucket)
 WS_RATE_BURST = 600.0
+# Frame sizes (cold review of f89937b..c1d5c57, HIGH: the 1 MB limit for voice notes applied to EVERY message type).
+WS_PRE_JOIN_MAX = 8 * 1024       # before admission (join, waiting): tiny messages only
+WS_BIG_MAX = 64 * 1024           # admitted: signalling/whiteboard; only a chat message (voice/video note) may be larger
+WS_BYTES_PER_TOKEN = 4096        # the per-socket bucket is charged by size, so big frames cannot be sent at full rate
+_CHAT_PREFIX = re.compile(r'\{\s*"type"\s*:\s*"chat"')
 CHAT_RATE_PER_SEC = 2.0        # chat + reactions per peer
 CHAT_RATE_BURST = 10.0
 MEDIA_NOTE_PER_SEC = 1.0 / 20.0  # one voice/video note per 20 s per person ...
@@ -209,12 +214,12 @@ class _Bucket:
     def __init__(self, rate: float, cap: float) -> None:
         self.rate, self.cap, self.tokens, self.t = rate, cap, cap, time.monotonic()
 
-    def take(self) -> bool:
+    def take(self, n: float = 1.0) -> bool:
         now = time.monotonic()
         self.tokens = min(self.cap, self.tokens + (now - self.t) * self.rate)
         self.t = now
-        if self.tokens >= 1.0:
-            self.tokens -= 1.0
+        if self.tokens >= n:
+            self.tokens -= n
             return True
         return False
 
@@ -445,7 +450,16 @@ TURN_UA = {"User-Agent": "alertness-meetings/2.3"}  # Cloudflare answers 403 'er
 _TURN_ISSUED_AT: dict[str, float] = {}
 # Ceiling on relay credentials per day (John 29 Nov: "a limit that makes sense"): a church day is a few dozen joins;
 # past the ceiling joins fall back to STUN (direct connection) so a flood of fake joins can never run up a bill.
-TURN_DAILY_MAX = int(MP.read_dotenv_val("MEETINGS_TURN_DAILY_MAX") or "150")
+def _int_env(key: str, default: int) -> int:
+    try:
+        return int(str(MP.read_dotenv_val(key) or default).split("#")[0].strip())
+    except ValueError:
+        return default
+
+
+TURN_DAILY_MAX = _int_env("MEETINGS_TURN_DAILY_MAX", 150)
+TURN_ADDR_DAILY_MAX = _int_env("MEETINGS_TURN_ADDR_DAILY_MAX", 40)  # one address cannot spend the whole day's ceiling
+_TURN_ADDR_COUNT: dict[str, int] = {}
 _TURN_DAY: dict[str, Any] = {"day": "", "n": 0, "warned": False}
 _TURN_ISSUED: set[str] = set()  # usernames handed out and not yet revoked (also on disk: a restart revokes leftovers)
 
@@ -459,11 +473,11 @@ def _pid_alive(pid: int) -> bool:
         return False
     if os.name == "nt":
         import ctypes
-        k = ctypes.windll.kernel32
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
         k.OpenProcess.restype = ctypes.c_void_p
         h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
         if not h:
-            return False
+            return ctypes.get_last_error() == 5  # access denied = the process exists (e.g. runs with higher privilege)
         code = ctypes.c_ulong()
         ok = k.GetExitCodeProcess(ctypes.c_void_p(h), ctypes.byref(code))
         k.CloseHandle(ctypes.c_void_p(h))
@@ -521,6 +535,9 @@ async def ice_servers_for(peer: "Peer") -> list[dict[str, Any]]:
     today = time.strftime("%Y-%m-%d", time.gmtime())
     if _TURN_DAY["day"] != today:
         _TURN_DAY.update(day=today, n=0, warned=False)
+        _TURN_ADDR_COUNT.clear()
+    if peer.addr and _TURN_ADDR_COUNT.get(peer.addr, 0) >= TURN_ADDR_DAILY_MAX:
+        return STUN_ONLY
     if _TURN_DAY["n"] >= TURN_DAILY_MAX:
         if not _TURN_DAY["warned"]:
             _TURN_DAY["warned"] = True
@@ -544,6 +561,8 @@ async def ice_servers_for(peer: "Peer") -> list[dict[str, Any]]:
                 user = _turn_username(servers)
                 if user:
                     _TURN_DAY["n"] += 1
+                    if peer.addr:
+                        _TURN_ADDR_COUNT[peer.addr] = _TURN_ADDR_COUNT.get(peer.addr, 0) + 1
                     peer.turn_username = user
                     _TURN_ISSUED.add(user)
                     _TURN_ISSUED_AT[user] = time.time()
@@ -635,6 +654,10 @@ def turn_release(peer: "Peer | None") -> None:
 
 def main_room(brand: str) -> str:
     return MAIN_ROOMS.get(brand, "reunion-aai")
+
+
+def _main_room_brand(code: str) -> str:
+    return next((b for b, c in MAIN_ROOMS.items() if c == code), "")
 
 
 def room_for_empty_box(brand: str) -> str:
@@ -801,6 +824,7 @@ class Peer:
     wants_present: bool = False  # asked at login to share hymnal pages (a host/co-host decides)
     turn_username: str = ""      # this participant's own TURN credential (revoked when they leave)
     gone: bool = False           # the socket's handler has finished (set first thing in its cleanup)
+    addr: str = ""               # rate-limit key of the connection (per-address TURN allowance)
 
     def public_info(self, room: Room) -> dict[str, Any]:
         return {
@@ -1405,6 +1429,7 @@ async def handle_create_room(request: web.Request) -> web.Response:
     # Empty box = the site's main room, so every host and guest lands in the SAME room (29 Nov test: two hosts got
     # two random rooms and nobody else could find either).
     code = clean_code(str(data.get("code") or "")) or main_room(brand)
+    brand = _main_room_brand(code) or brand  # reunion-bh is always BH (its entry password BH2027 always applies)
     if code in ROOMS and (ROOMS[code].peers or ROOMS[code].waiting):  # never orphan guests sitting in the waiting room
         return web.json_response({"room": ROOMS[code].summary(), "hostToken": ROOMS[code].host_token, "existing": True})
     room = Room(
@@ -1985,7 +2010,12 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
         async for msg in ws:
             if msg.type != WSMsgType.TEXT:
                 continue
-            if not bucket.take():
+            size = len(msg.data)
+            admitted = current_room is not None and peer_id in current_room.peers
+            if (size > WS_PRE_JOIN_MAX and not admitted) or (size > WS_BIG_MAX and not _CHAT_PREFIX.match(msg.data, 0, 40)):
+                await ws.close(code=1009, message=b"message too big")
+                break
+            if not bucket.take(1.0 + size / WS_BYTES_PER_TOKEN):
                 dropped += 1
                 if dropped > 2000:  # sustained flooding: drop the connection
                     await ws.close(code=1008, message=b"rate limit")
@@ -2019,6 +2049,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     if not ws_host_now():
                         await send_json(ws, {"type": "error", "code": "room_not_found"})
                         continue
+                    brand = _main_room_brand(code) or brand
                     room = Room(
                         code=code,
                         title=title or {"bh": "Reunión Bautistas Históricos", "ab": "Alertness Books Meeting"}.get(brand, "Alertness Meeting"),
@@ -2082,6 +2113,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     video_off=bool(data.get("videoOff", False)),
                     vbg=str(data.get("vbg") or "none")[:32],
                     wants_present=bool(data.get("wantsPresent")),
+                    addr=ip,
                 )
                 turn_release(my_peer)
                 my_peer = peer
@@ -2113,6 +2145,10 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
             elif mtype in ("offer", "answer", "ice"):
                 if peer_id not in current_room.peers:
                     continue
+                sdp, cand = data.get("sdp"), data.get("candidate")
+                if (sdp is not None and not (isinstance(sdp, (str, dict)) and len(json.dumps(sdp)) <= WS_BIG_MAX)) or (
+                        cand is not None and not (isinstance(cand, (str, dict)) and len(json.dumps(cand)) <= 4096)):
+                    continue  # signalling is small; anything else is not relayed
                 target = current_room.peers.get(str(data.get("to") or ""))
                 if target:
                     await send_json(target.ws, {

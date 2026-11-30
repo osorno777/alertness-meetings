@@ -179,10 +179,10 @@ async def run() -> None:
                 good = f"/api/rooms/{code}/media/{newest.name}"
                 for bad in (f"/api/rooms/{code}/media/../../recordings/x.mp3", f"/api/rooms/{code}/media/nope.png",
                             f"/api/rooms/{code}/media/" + "a" * 200):
-                    await h.send_json({"type": "present_slide", "slide": {"kind": "image", "url": bad, "id": "x" * 100000}})
+                    await h.send_json({"type": "present_slide", "slide": {"kind": "image", "url": bad, "id": "x" * 10000}})
                     await asyncio.sleep(0.1)
                     assert server.ROOMS[code].active_slide is None or server.ROOMS[code].active_slide.get("url") == good, bad
-                await h.send_json({"type": "present_slide", "slide": {"kind": "image", "url": good, "id": "x" * 100000}})
+                await h.send_json({"type": "present_slide", "slide": {"kind": "image", "url": good, "id": "x" * 10000}})
                 await asyncio.sleep(0.2)
                 sl = server.ROOMS[code].active_slide
                 assert sl and sl["url"] == good and len(sl["id"]) <= 24, sl

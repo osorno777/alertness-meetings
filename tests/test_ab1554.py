@@ -103,6 +103,14 @@ async def no_message_of(ws, mtype, wait=0.6):
         return True
 
 
+async def until_closed(ws, limit=20):
+    for _ in range(limit):
+        m = await asyncio.wait_for(ws.receive(), timeout=3.0)
+        if m.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSING):
+            return
+    raise AssertionError("socket was not closed")
+
+
 async def until_true(fn, secs=3.0):
     for _ in range(int(secs / 0.05)):
         if fn():
@@ -324,6 +332,38 @@ async def run() -> None:
             server._TURN_DAY.update(n=0, warned=False)
             assert server.TURN_DAILY_MAX == 150
             print("[PASS] TURN: past the daily ceiling (150) joins get STUN only, no Cloudflare call"); n += 1
+
+            # review of 71e9b17..3909e6b SF2: one address cannot spend the whole day's ceiling
+            calls = len(fake.generated)
+            server._TURN_ADDR_COUNT["203.0.113.9"] = server.TURN_ADDR_DAILY_MAX
+            p3 = server.Peer(peer_id="z", name="z", ws=None, addr="203.0.113.9")  # type: ignore[arg-type]
+            assert await server.ice_servers_for(p3) == server.STUN_ONLY and len(fake.generated) == calls
+            p4 = server.Peer(peer_id="w", name="w", ws=None, addr="203.0.113.10")  # type: ignore[arg-type]
+            assert await server.ice_servers_for(p4) != server.STUN_ONLY and p4.turn_username
+            server.turn_release(p4); server._TURN_ADDR_COUNT.clear()
+            print("[PASS] TURN: per-address daily allowance (40) stops one address; others still get the relay"); n += 1
+
+            # review HIGH: frame sizes. Before admission 8 KB; admitted 64 KB except a chat (voice note) message
+            async with guest.ws_connect(f"{wsb}/ws", headers=BH) as pj:
+                await pj.send_str('{"type":"join","name":"' + "x" * 9000 + '"}')
+                await until_closed(pj)
+                assert pj.close_code == 1009, pj.close_code
+            rft = await (await john.post(f"{base}/api/rooms", json={"code": "frames-test", "title": "t"}, headers=BH)).json()
+            async with john.ws_connect(f"{wsb}/ws", headers=BH) as fh:
+                await fh.send_json({"type": "join", "room": "frames-test", "name": "Host", "hostToken": rft["hostToken"]})
+                await recv_until(fh, "joined")
+                await fh.send_json({"type": "ice", "to": "nobody", "candidate": {"candidate": "a" * 100_000}})
+                await until_closed(fh)
+                assert fh.close_code == 1009, fh.close_code
+            print("[PASS] review HIGH: 9 KB before admission and a 100 KB signalling frame close the socket (1009)"); n += 1
+
+            # review (b) caveat: the main room's brand comes from its code, so its entry password always applies
+            server.ROOMS.pop("reunion-aai", None)
+            await john.post(f"{base}/api/rooms", json={"code": "reunion-aai", "brand": "bh"}, headers=BH)
+            assert server.ROOMS["reunion-aai"].brand == "alertness", server.ROOMS["reunion-aai"].brand
+            server.ROOMS.pop("reunion-aai", None)
+            assert server._main_room_brand("reunion-bh") == "bh" and server._main_room_brand("privada") == ""
+            print("[PASS] a main room always keeps its own brand (reunion-bh is BH: BH2027 always applies)"); n += 1
 
             # cold review of cf0da24, HIGH: a slow credential must never let a peer be seen before its own 'joined'
             fake.fail = False; server._TURN_STATE["fail_until"] = 0.0

@@ -1597,7 +1597,8 @@
     const u = new URL(window.location.href);
     u.searchParams.set("room", state.room.code);
     u.searchParams.set("brand", state.brand);
-    history.replaceState(null, "", u.toString());
+    history.replaceState(state.backGuard ? { meetingGuard: true } : null, "", u.toString());
+    state.callUrl = u.toString();
     updateDownloadLinks();
   }
 
@@ -2872,7 +2873,8 @@
   function armBackGuard() {
     if (state.backGuard) return;
     state.backGuard = true;
-    try { history.pushState({ meetingGuard: true }, ""); } catch (_) {}
+    // re-arm with the meeting URL (after Back the address bar shows the entry before the guard)
+    try { history.pushState({ meetingGuard: true }, "", state.callUrl || location.href); } catch (_) {}
   }
 
   window.addEventListener("popstate", () => {
