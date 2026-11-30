@@ -2623,7 +2623,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                         if not given:
                             await send_json(ws, {"type": "error", "code": "site_password_required", "brand": room.brand})
                             continue
-                        if not secrets.compare_digest(_b(given), _b(gpw)):
+                        if not secrets.compare_digest(_b(given.casefold()), _b(gpw.casefold())):  # phones capitalise
                             _LOGIN_FAILS[gkey].append(now)
                             await send_json(ws, {"type": "error", "code": "bad_site_password", "brand": room.brand})
                             continue
