@@ -445,6 +445,8 @@
   // Guest entry password (per room brand, checked on the server; John 29 Nov 2026). Hosts never see the field.
   function updateGuestLobby() {
     document.body.classList.toggle("guest-lobby", !state.hostAuthed);
+    // Bob (30 Nov) read 'No active rooms right now' while John's room was open: the list is for hosts only
+    $("cardActiveRooms")?.classList.toggle("hidden", !state.hostAuthed);
     const jb = $("btnJoinRoom");
     if (jb) jb.textContent = state.hostAuthed ? tr("btn_join_now") : tr("btn_enter_guest");
     // an invitation link with ?room= keeps its code visible for guests too
@@ -1327,6 +1329,8 @@
         }
         sendWs({ type: "caption_prefs", read: state.capRead, speak: state.capSpeak });
         capUpdateUI();
+        // John 30 Nov: ask every person (the host too: 'New Meeting' skips the lobby) once per device
+        if (state.captions && state.captions.available && !capLoad("capAsked")) setTimeout(capAskOnce, 1500);
         if (state.captions && state.captions.active) {
           setTimeout(() => toast(state.brand === "bh" || state.capRead === "es"
             ? "💬 Subtítulos automáticos activos: lo que se dice se transcribe (Cloudflare)."
@@ -2484,10 +2488,17 @@
     $("selCapLobby").innerHTML = `<option value="">${es ? "Sin subtítulos" : "No subtitles"}</option>` + opts;
     $("selCapRead").innerHTML = `<option value="">${es ? "Sin subtítulos" : "Off"}</option>` + opts;
     $("selCapSpeak").innerHTML = `<option value="">${es ? "Detectar solo (ES / EN / IT…)" : "Detect automatically (ES / EN / IT…)"}</option>` + opts;
+    $("selCapLobbySpeak").innerHTML = $("selCapSpeak").innerHTML;
+    $("selCapLobbySpeak").value = state.capSpeak;
+    $("lblCapLobbySpeak").textContent = es ? "Idioma(s) que hablo" : "Language(s) I speak";
+    $("capPopAsk").textContent = es
+      ? "¿Qué idioma hablas y en qué idioma quieres leer los subtítulos? Si hablas varios (por ejemplo ES, EN, IT), deja «Detectar solo»."
+      : "Which language do you speak, and which language do you want to read the subtitles in? If you speak several (e.g. ES, EN, IT), leave 'Detect automatically'.";
+    $("btnCapDone").textContent = es ? "Listo" : "Done";
     $("selCapLobby").value = state.capRead;
     $("selCapRead").value = state.capRead;
     $("selCapSpeak").value = state.capSpeak;
-    $("lblCapLobby").textContent = es ? "Subtítulos en mi idioma" : "Subtitles in my language";
+    $("lblCapLobby").textContent = es ? "Leer subtítulos en" : "Read subtitles in";
     $("capPopTitle").textContent = es ? "Subtítulos" : "Subtitles";
     $("lblCapRead").textContent = es ? "Leer subtítulos en" : "Read subtitles in";
     $("lblCapSpeak").textContent = es ? "Yo hablo" : "I speak";
@@ -2495,6 +2506,14 @@
     $("capPopNote").textContent = es
       ? "Traducción automática: puede tener errores. Con tu micrófono abierto, lo que dices se transcribe para los demás."
       : "Automatic translation: it can make mistakes. With your microphone on, what you say is transcribed for others.";
+  }
+
+  function capAskOnce() {
+    if (!state.room || !$("popCaptions").classList.contains("hidden")) return;
+    capStore("capAsked", "1");
+    capFillSelects();
+    $("capPopAsk").classList.remove("hidden");
+    togglePopover("popCaptions");
   }
 
   function capSetPrefs(read, speak) {
@@ -3674,10 +3693,12 @@
     state.capRead = CAP_LANGS.some(([c]) => c === capLoad("capRead")) ? capLoad("capRead") : "";
     state.capSpeak = CAP_LANGS.some(([c]) => c === capLoad("capSpeak")) ? capLoad("capSpeak") : "";
     capFillSelects();
-    $("selCapLobby").addEventListener("change", (e) => capSetPrefs(e.target.value, undefined));
+    $("selCapLobby").addEventListener("change", (e) => { capStore("capAsked", "1"); capSetPrefs(e.target.value, undefined); });
+    $("selCapLobbySpeak").addEventListener("change", (e) => { capStore("capAsked", "1"); capSetPrefs(undefined, e.target.value); });
+    $("btnCapDone").addEventListener("click", () => { $("popCaptions").classList.add("hidden"); $("capPopAsk").classList.add("hidden"); });
     $("selCapRead").addEventListener("change", (e) => capSetPrefs(e.target.value, undefined));
     $("selCapSpeak").addEventListener("change", (e) => capSetPrefs(undefined, e.target.value));
-    $("btnCaptions").addEventListener("click", () => { capFillSelects(); togglePopover("popCaptions"); });
+    $("btnCaptions").addEventListener("click", () => { capFillSelects(); $("capPopAsk").classList.add("hidden"); togglePopover("popCaptions"); });
     fetch("/api/health").then((r) => r.json()).then((h) => { state.capsAvailable = Boolean(h.captions); capUpdateUI(); }).catch(() => {});
     $("btnStopLiveStream").addEventListener("click", () => {
       if (state.liveActive) stopLiveBroadcast();

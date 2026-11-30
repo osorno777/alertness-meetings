@@ -758,3 +758,7 @@ html[data-brand="bh"] .clock-card { background: linear-gradient(135deg, #2b2616,
 }
 .ep-title-row { display: grid; grid-template-columns: 3fr 2fr; gap: 10px; margin-bottom: 10px; }
 @media (max-width: 700px) { .ep-title-row { grid-template-columns: 1fr; gap: 4px; } }
+
+/* v2.4g: the one-time subtitle language question */
+.cap-ask { background: rgba(56, 189, 248, .12); border: 1px solid rgba(56, 189, 248, .45); border-radius: 8px;
+  padding: 8px 10px; margin: 0 0 10px; font-size: .9rem; line-height: 1.35; }
