@@ -447,11 +447,49 @@ def _turn_issued_file() -> Path:
     return DB_FILE.parent / "turn_issued.json"
 
 
-def _turn_issued_save() -> None:
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        k = ctypes.windll.kernel32
+        k.OpenProcess.restype = ctypes.c_void_p
+        h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        ok = k.GetExitCodeProcess(ctypes.c_void_p(h), ctypes.byref(code))
+        k.CloseHandle(ctypes.c_void_p(h))
+        return bool(ok) and code.value == 259  # STILL_ACTIVE
     try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _turn_issued_read() -> dict[str, list]:
+    try:
+        d = json.loads(_turn_issued_file().read_text(encoding="utf-8"))
+        return {str(k): [u for u in v if isinstance(u, str) and u] for k, v in d.items() if isinstance(v, list)} if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _turn_issued_save() -> None:
+    """The file is {process id: [usernames]}: two server processes on one data folder never erase each other's list."""
+    try:
+        d = _turn_issued_read()
+        mine = str(os.getpid())
+        if _TURN_ISSUED:
+            d[mine] = sorted(_TURN_ISSUED)
+        else:
+            d.pop(mine, None)
         f = _turn_issued_file()
         tmp = f.with_suffix(".tmp")
-        tmp.write_text(json.dumps(sorted(_TURN_ISSUED)), encoding="utf-8")
+        tmp.write_text(json.dumps(d), encoding="utf-8")
         os.replace(tmp, f)
     except Exception as exc:
         print(f"[meetings] could not save the TURN issued list ({type(exc).__name__})", flush=True)
@@ -526,20 +564,31 @@ async def _turn_revoke(username: str) -> bool:
     return False
 
 
-async def _turn_startup_sweep(app: web.Application) -> None:
-    """Credentials issued by a server that was killed or crashed are revoked when it starts again."""
+async def _turn_startup_sweep(app: web.Application | None = None) -> None:
+    """Credentials issued by a server process that is no longer running (killed, crashed) are revoked. Called from
+    serve() only AFTER this server has bound its port; entries of a process that is still alive are left alone."""
     if not (TURN_KEY_ID and TURN_KEY_TOKEN):
         return
-    try:
-        left = json.loads(_turn_issued_file().read_text(encoding="utf-8"))
-    except Exception:
+    d = _turn_issued_read()
+    adopted: list[str] = []
+    for pid, users in d.items():
+        if pid == str(os.getpid()) or (pid.isdigit() and _pid_alive(int(pid))):
+            continue
+        adopted.extend(users)
+    if not adopted:
         return
-    for user in left if isinstance(left, list) else []:
-        if isinstance(user, str) and user:
-            _TURN_ISSUED.add(user)
-            task = asyncio.create_task(_turn_revoke(user))
-            _TURN_TASKS.add(task)
-            task.add_done_callback(_TURN_TASKS.discard)
+    _TURN_ISSUED.update(adopted)
+    for pid in [p for p in d if p != str(os.getpid()) and not (p.isdigit() and _pid_alive(int(p)))]:
+        d.pop(pid, None)
+    try:  # the dead processes' lists now belong to this process until revoked
+        d[str(os.getpid())] = sorted(_TURN_ISSUED)
+        _turn_issued_file().write_text(json.dumps(d), encoding="utf-8")
+    except Exception:
+        pass
+    for user in adopted:
+        task = asyncio.create_task(_turn_revoke(user))
+        _TURN_TASKS.add(task)
+        task.add_done_callback(_TURN_TASKS.discard)
 
 
 async def _turn_shutdown(app: web.Application) -> None:
@@ -2713,7 +2762,6 @@ def _csp(request: web.Request) -> str:
 def create_app() -> web.Application:
     # 2 MB for JSON bodies; recording uploads stream through request.multipart() and are not bound by this cap.
     app = web.Application(client_max_size=2 * 1024 * 1024, middlewares=[security_and_cache_middleware])
-    app.on_startup.append(_turn_startup_sweep)
     app.on_shutdown.append(_turn_shutdown)
     app.router.add_get("/", handle_index)
     app.router.add_get("/sw.js", handle_sw)
@@ -2762,6 +2810,7 @@ async def serve() -> None:
             await web.TCPSite(runner, "::1", HTTP_PORT).start()
         except OSError:
             pass
+    await _turn_startup_sweep()  # only now: this process owns the port (a second copy failed to bind above)
     print(f"[meetings v2.3] HTTP  -> http://{BIND_HOST}:{HTTP_PORT}  (auth={ADMIN_PASSWORD_SOURCE}, ffmpeg={MP.find_ffmpeg() or 'missing'})", flush=True)
     print(f"                BH    -> http://localhost:{HTTP_PORT}/?brand=bh", flush=True)
     print(f"                Alert -> http://localhost:{HTTP_PORT}/?brand=alertness", flush=True)
@@ -2774,7 +2823,10 @@ async def serve() -> None:
             await web.TCPSite(runner, BIND_HOST, HTTPS_PORT, ssl_context=ctx).start()
             print(f"[meetings v2.2] HTTPS -> https://{LAN_IP}:{HTTPS_PORT}", flush=True)
 
-    await asyncio.Event().wait()
+    try:
+        await asyncio.Event().wait()
+    finally:
+        await runner.cleanup()  # runs on_shutdown: credentials still out are revoked
 
 
 if __name__ == "__main__":

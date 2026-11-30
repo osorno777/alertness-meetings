@@ -8,7 +8,7 @@
   <link id="manifestLink" rel="manifest" href="/manifest.webmanifest?brand=alertness" />
   <link id="iconLink" rel="icon" type="image/png" href="/static/icon-alertness-192.png" />
   <link id="appleIconLink" rel="apple-touch-icon" href="/static/icon-alertness-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261129r" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261129u" />
 </head>
 <body>
   <!-- ==================== WORKPLACE SHELL (HOME / SCHEDULE / RECORDINGS / STREAMING / DOWNLOAD) ==================== -->
@@ -105,11 +105,12 @@
                     <div class="preview-overlay-controls">
                       <button id="btnPreMic" class="circle-ctrl active" type="button" title="Mic">🎙️</button>
                       <button id="btnPreCam" class="circle-ctrl active" type="button" title="Camera">📷</button>
-                      <button id="btnPreVbg" class="circle-ctrl" type="button" title="Background">🖼️</button>
+                      <button id="btnPreVbg" class="circle-ctrl guest-advanced" type="button" title="Background">🖼️</button>
                     </div>
                   </div>
-                  <div class="vbg-strip" id="preVbgStrip"></div>
-                  <div class="device-mini-row">
+                  <a href="#" id="lnkGuestCamOpts" class="muted guest-only-field" style="font-size:.85rem;display:block;margin-top:6px;">⚙️ Cámara, micrófono y fondo (opcional)</a>
+                  <div class="vbg-strip guest-advanced" id="preVbgStrip"></div>
+                  <div class="device-mini-row guest-advanced">
                     <select id="selPreCam" class="select-sm" title="Camera"></select>
                     <select id="selPreMic" class="select-sm" title="Microphone"></select>
                   </div>
@@ -1088,6 +1089,6 @@
   <script src="/static/vbg.js?v=20261129l"></script>
   <script src="/static/wb.js?v=20261129f"></script>
   <script src="/static/hymn_synth.js?v=20261129f"></script>
-  <script src="/static/app.js?v=20261129t"></script>
+  <script src="/static/app.js?v=20261129v"></script>
 </body>
 </html>

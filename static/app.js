@@ -1548,6 +1548,7 @@
   }
 
   function enterCallScreen(existingPeers, chatHistory, wbState = null) {
+    armBackGuard();  // Back closes menus instead of leaving (Pamela, 29 Nov)
     $("homeView").classList.add("hidden");
     $("waitingView").classList.add("hidden");
     $("callView").classList.remove("hidden");
@@ -1904,7 +1905,7 @@
           ${canRename ? `<button class="btn btn-ghost btn-xs" data-p-rename="${escapeHtml(p.peerId)}" title="${es ? "Renombrar" : "Rename"}">✏️</button>` : ""}
           ${mod && !isMe ? `<button class="btn btn-ghost btn-xs" data-p-mute="${escapeHtml(p.peerId)}" title="${p.muted ? (es ? "Activar micrófono" : "Unmute") : (es ? "Silenciar" : "Mute")}">${p.muted ? "🎙️✓" : "🔇"}</button>` : ""}
           ${mod && !isMe ? `<button class="btn btn-ghost btn-xs" data-p-vid="${escapeHtml(p.peerId)}" title="${p.videoOff ? (es ? "Activar cámara" : "Start Video") : (es ? "Apagar cámara" : "Stop Video")}">${p.videoOff ? "📷✓" : "📷✕"}</button>` : ""}
-          ${mod && !isMe && !p.isHost && !p.isCoHost ? `<button class="btn btn-ghost btn-xs" data-p-pres="${escapeHtml(p.peerId)}" data-cur-pres="${p.canPresent ? "1" : "0"}" title="${p.canPresent ? (es ? "Quitar permiso de presentador" : "Revoke Presenter") : (es ? "Autorizar para presentar slides/sonido" : "Allow Slides/Sound")}">${p.canPresent ? "🎞️✓" : "🎞️"}</button>` : ""}
+          ${mod && !isMe && !p.isHost && !p.isCoHost ? `<button class="btn ${p.wantsPresent && !p.canPresent ? "btn-primary" : "btn-ghost"} btn-xs" data-p-pres="${escapeHtml(p.peerId)}" data-cur-pres="${p.canPresent ? "1" : "0"}" title="${p.canPresent ? (es ? "Quitar permiso de presentador" : "Revoke Presenter") : (es ? "Autorizar para presentar slides/sonido" : "Allow Slides/Sound")}">${p.canPresent ? (es ? "🎞️ Quitar himnario" : "🎞️ Stop presenting") : (es ? "🎞️ Permitir himnario" : "🎞️ Allow presenting")}</button>` : ""}
           ${mod && p.handRaised ? `<button class="btn btn-ghost btn-xs" data-p-lower="${escapeHtml(p.peerId)}" title="${es ? "Bajar mano" : "Lower Hand"}">✋↓</button>` : ""}
           ${state.isHost && !isMe ? `<button class="btn btn-ghost btn-xs" data-p-cohost="${escapeHtml(p.peerId)}" data-cur-cohost="${p.isCoHost ? "1" : "0"}" title="${p.isCoHost ? (es ? "Quitar Coanfitrión" : "Remove Co-Host") : (es ? "Hacer Coanfitrión" : "Make Co-Host")}">${p.isCoHost ? "☆✕" : "☆+"}</button>` : ""}
           ${state.isHost && !isMe ? `<button class="btn btn-ghost btn-xs" data-p-makehost="${escapeHtml(p.peerId)}" title="${es ? "Transferir Anfitrión" : "Make Host"}">👑</button>` : ""}
@@ -2783,7 +2784,33 @@
 
   // ==================== TEARDOWN, MODALS & POPOVERS ====================
 
+  // ---- phone Back button during a meeting -----------------------------------------------------------------------
+  function closeTopOverlay() {
+    const modals = [...document.querySelectorAll("#callView ~ .modal:not(.hidden), .modal:not(.hidden)")];
+    if (modals.length) { modals[modals.length - 1].classList.add("hidden"); return true; }
+    const pops = [...document.querySelectorAll(".popover:not(.hidden)")];
+    if (pops.length) { pops.forEach((p) => p.classList.add("hidden")); return true; }
+    if (state.panelOpen) { state.panelOpen = false; $("sidePanel").classList.add("hidden"); return true; }
+    return false;
+  }
+
+  function armBackGuard() {
+    if (state.backGuard) return;
+    state.backGuard = true;
+    try { history.pushState({ meetingGuard: true }, ""); } catch (_) {}
+  }
+
+  window.addEventListener("popstate", () => {
+    if (!state.backGuard) return;
+    state.backGuard = false;
+    if ($("callView").classList.contains("hidden")) return;
+    if (closeTopOverlay()) { armBackGuard(); return; }
+    if (confirm(state.brand === "bh" ? "¿Salir de la reunión?" : "Leave the meeting?")) teardownCall(true);
+    else armBackGuard();
+  });
+
   function teardownCall(sendLeave = true) {
+    if (state.backGuard) { state.backGuard = false; try { history.back(); } catch (_) {} }
     state.waitingForHost = false;
     clearTimeout(waitRetryTimer);
     if (state.recActive) stopRecording();
@@ -2908,6 +2935,10 @@
     $("selPreMic").addEventListener("change", (e) => { state.selectedMicId = e.target.value; initPreviewMedia(); });
     $("inpName").addEventListener("input", () => { saveDisplayName($("inpName").value); updatePreviewUI(); });
     $("inpRoomCode").addEventListener("input", updateDownloadLinks);
+    $("lnkGuestCamOpts")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      document.querySelectorAll(".guest-advanced").forEach((el) => el.classList.toggle("shown-for-guest"));
+    });
     $("lnkOtherRoom")?.addEventListener("click", (e) => {
       e.preventDefault();
       $("fldRoomCode").classList.add("shown-for-guest");

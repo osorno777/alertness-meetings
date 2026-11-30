@@ -350,13 +350,23 @@ async def run() -> None:
             assert not await server._turn_revoke("stuck-one")
             import json as _json
             issued_file = server._turn_issued_file()
-            assert "stuck-one" in _json.loads(issued_file.read_text(encoding="utf-8"))
-            server._TURN_ISSUED.clear()  # as if the server had been killed and started again
-            runner2 = web.AppRunner(server.create_app()); await runner2.setup()
+            assert "stuck-one" in _json.loads(issued_file.read_text(encoding="utf-8"))[str(os.getpid())]
+            # as if: 'stuck-one' was issued by a server that was killed (process gone), 'other-live' by a second copy
+            # that is still running (its credentials must never be revoked by this one)
+            server._TURN_ISSUED.clear()
+            issued_file.write_text(_json.dumps({"999999": ["stuck-one"], str(os.getppid()): ["other-live"]}), encoding="utf-8")
+            assert server._pid_alive(os.getppid()) and not server._pid_alive(999999)
+            await server._turn_startup_sweep()
             assert await until_true(lambda: "stuck-one" in fake.revoked), fake.revoked
-            assert await until_true(lambda: "stuck-one" not in _json.loads(issued_file.read_text(encoding="utf-8")))
-            await runner2.cleanup()
-            print("[PASS] TURN revoke: retried after errors; leftovers revoked when the server starts again"); n += 1
+            await asyncio.sleep(0.3)
+            d = _json.loads(issued_file.read_text(encoding="utf-8"))
+            assert "other-live" not in fake.revoked and d.get(str(os.getppid())) == ["other-live"], d
+            assert "999999" not in d and "stuck-one" not in d.get(str(os.getpid()), []), d
+            # a server app's setup alone (before it owns the port) sweeps nothing
+            issued_file.write_text(_json.dumps({"999998": ["not-before-bind"]}), encoding="utf-8")
+            runner2 = web.AppRunner(server.create_app()); await runner2.setup(); await asyncio.sleep(0.3); await runner2.cleanup()
+            assert "not-before-bind" not in fake.revoked
+            print("[PASS] TURN revoke: retried; a dead server's leftovers revoked after the bind, a live copy's kept"); n += 1
 
         await runner.cleanup(); await cf_runner.cleanup()
     out = log.getvalue()

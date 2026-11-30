@@ -35,6 +35,7 @@ jobs:
           pip install playwright
           python -m playwright install --with-deps chromium
           python tests/test_page_load.py
+          python tests/test_back_button.py
       - name: Virtual background engine under the CSP (MediaPipe Tasks from jsDelivr, fake camera; advisory - needs the CDNs)
         continue-on-error: true
         timeout-minutes: 6
