@@ -777,3 +777,30 @@ html[data-brand="bh"] .clock-card { background: linear-gradient(135deg, #2b2616,
 .cam-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 8px; color: #fff; font-size: .9rem; }
 .cam-add-row { display: grid; grid-template-columns: 1fr 2fr 1fr auto; gap: 8px; margin-top: 10px; }
 @media (max-width: 700px) { .cam-add-row { grid-template-columns: 1fr; } }
+
+/* v2.5 Proyector */
+.proy-card { max-width: 1100px; }
+.proy-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 10px; }
+.proy-body { display: grid; grid-template-columns: 1fr 1.2fr; gap: 14px; min-height: 360px; }
+@media (max-width: 760px) { .proy-body { grid-template-columns: 1fr; } }
+.proy-list { display: flex; flex-direction: column; gap: 6px; max-height: 52vh; overflow-y: auto; }
+.proy-item { text-align: left; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12); color: inherit; border-radius: 6px; padding: 7px 9px; cursor: pointer; flex: 1; }
+.proy-item:hover { background: rgba(56,189,248,.15); }
+.proy-row { display: flex; gap: 6px; margin-bottom: 8px; }
+.proy-row input { flex: 1; }
+#pImport input[type=text], #pImport textarea, #proySearch { width: 100%; margin-bottom: 6px; }
+.proy-prev-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+.proy-slide { border: 1px solid rgba(255,255,255,.12); border-radius: 6px; padding: 8px; display: grid; grid-template-columns: 1fr auto auto; gap: 4px 8px; align-items: start; }
+.proy-slide.on { border-color: #38bdf8; background: rgba(56,189,248,.12); }
+.proy-slide-t { grid-column: 1 / -1; font-size: .8rem; opacity: .75; }
+.proy-slide-b { white-space: pre-wrap; font-size: .9rem; }
+.proy-ord { display: flex; gap: 4px; align-items: center; }
+.proy-ctl { position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); z-index: 60; display: flex; gap: 6px; align-items: center;
+  background: rgba(8,19,32,.92); border: 1px solid rgba(56,189,248,.5); border-radius: 10px; padding: 6px 10px; color: #fff; font-size: .85rem; }
+.proy-ctl button { background: rgba(255,255,255,.1); color: #fff; border: 0; border-radius: 6px; padding: 6px 10px; cursor: pointer; }
+.slide-text-card[data-style="song"] .slide-text-body { font-size: 2.1rem; text-align: center; color: #fff; }
+.slide-text-card[data-style="song"] .slide-text-title { font-size: 1.2rem; opacity: .8; text-align: center; }
+.slide-text-card[data-style="bible"] .slide-text-body { font-size: 1.9rem; }
+.slide-text-card[data-style="greek"] .slide-text-title { font-size: 3.6rem; text-align: center; font-family: "Noto Serif", "SBL Greek", "Times New Roman", serif; }
+.slide-text-card[data-style="greek"] .slide-text-body { font-size: 1.5rem; }
+@media (max-width: 700px) { .slide-text-card[data-style="song"] .slide-text-body { font-size: 1.4rem; } .slide-text-card[data-style="greek"] .slide-text-title { font-size: 2.4rem; } }

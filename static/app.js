@@ -2280,6 +2280,265 @@
     }
   }
 
+  // ==================== PROYECTOR (v2.5, John 30 Nov 2026) ====================
+  // Our own worship projector: library (songs, cards, Greek/Hebrew), Bible (RVR1960 + per-verse RV1909 on BH; NKJV in
+  // English), order of service. Everyone receives a ~1 KB text slide and draws it (Valentín: small PCs, weak internet).
+  const proy = { tab: "lib", items: [], agenda: [], versions: [], defVer: "", slides: [], idx: -1, cur: null, bible: null, alt: {} };
+
+  function proyEs() { return state.brand === "bh" || navigator.language.startsWith("es"); }
+  function proyH(json) { const h = camModHeaders(); if (json) h["Content-Type"] = "application/json"; return h; }
+
+  async function proyOpen() {
+    const es = proyEs();
+    $("ptLib").textContent = es ? "Biblioteca" : "Library";
+    $("ptBible").textContent = es ? "Biblia" : "Bible";
+    $("ptOrder").textContent = es ? "Orden del culto" : "Order of service";
+    $("ptImport").textContent = es ? "Importar" : "Import";
+    $("proySearch").placeholder = es ? "Buscar himno, tarjeta o palabra…" : "Search song, card or word…";
+    $("btnProyFind").textContent = es ? "Buscar" : "Find";
+    $("btnProyImport").textContent = es ? "Importar" : "Import";
+    $("btnProyNewCard").textContent = es ? "Guardar tarjeta" : "Save card";
+    $("proyNewTitle").placeholder = es ? "Título de la tarjeta" : "Card title";
+    $("proyNewBody").placeholder = es ? "Texto (anuncios, puntos del sermón…)" : "Text (announcements, sermon points…)";
+    $("btnProyShowFirst").textContent = es ? "▶ Mostrar" : "▶ Show";
+    $("btnProyAddOrder").textContent = es ? "+ Orden" : "+ Order";
+    $("proyImportHelp").textContent = es
+      ? "Glosario del sermón (.html), sermón (.docx), himnos en texto (.txt: línea en blanco = nueva estrofa; «Coro:» nombra la estrofa) u OpenLyrics/OpenSong (.xml)."
+      : "Sermon glossary (.html), sermon (.docx), songs as text (.txt: blank line = new verse; 'Chorus:' names it) or OpenLyrics/OpenSong (.xml).";
+    $("proyOrderNote").textContent = es ? "Toca un elemento para verlo; ▲▼ para ordenar. Se guarda solo." : "Tap an item to preview; ▲▼ to reorder. Saved automatically.";
+    openModal("modalProy");
+    await proyLoad();
+    proyTab(proy.tab);
+  }
+
+  async function proyLoad() {
+    try {
+      const d = await (await fetch("/api/proyector/library", { headers: proyH() })).json();
+      proy.items = d.items || [];
+      proy.versions = d.versions || [];
+      proy.defVer = proy.defVer || d.defaultVersion || "RVR1960";
+      $("proyVer").innerHTML = proy.versions.map((v) => `<option value="${v}">${v}</option>`).join("");
+      $("proyVer").value = proy.defVer;
+    } catch (_) { proy.items = []; }
+    try {
+      const a = await (await fetch(`/api/proyector/agenda/${encodeURIComponent(state.room.code)}`, { headers: proyH() })).json();
+      proy.agenda = a.entries || [];
+    } catch (_) { proy.agenda = []; }
+    proyRenderLib();
+    proyRenderOrder();
+  }
+
+  function proyTab(t) {
+    proy.tab = t;
+    document.querySelectorAll("#modalProy [data-ptab]").forEach((b) => b.classList.toggle("active", b.dataset.ptab === t));
+    for (const [k, id] of [["lib", "pLib"], ["bible", "pBible"], ["order", "pOrder"], ["import", "pImport"]]) $(id).classList.toggle("hidden", k !== t);
+  }
+
+  const PROY_ICON = { song: "🎵", text: "📝", greek: "Ω" };
+  function proyRenderLib() {
+    const q = ($("proySearch").value || "").trim().toLowerCase();
+    const list = proy.items.filter((it) => !q || JSON.stringify(it).toLowerCase().includes(q)).slice(0, 300);
+    $("proyLibList").innerHTML = list.length ? list.map((it) => `<button type="button" class="proy-item" data-pitem="${escapeHtml(it.id)}">
+        <span>${PROY_ICON[it.kind] || "•"}</span> ${it.number ? `<b>${escapeHtml(it.number)}</b> ` : ""}${escapeHtml(it.title)}</button>`).join("")
+      : `<div class="muted">${proyEs() ? "La biblioteca está vacía: usa «Importar»." : "The library is empty: use 'Import'."}</div>`;
+  }
+
+  function proySlidesForItem(it) {
+    if (it.kind === "song") {
+      const n = it.sections.length;
+      return it.sections.map((s, i) => ({ style: "song", title: (it.number ? it.number + " · " : "") + it.title, body: s.text, footer: `${s.label} · ${i + 1}/${n}` }));
+    }
+    if (it.kind === "greek") {
+      const body = [it.translit, it.meaning, it.heading ? `${it.heading}: ${it.note || ""}` : it.note].filter(Boolean).join("\n\n");
+      return [{ style: "greek", title: it.orig || it.title, body, footer: it.ref || "" }];
+    }
+    return [{ style: "text", title: it.title, body: it.body || "", footer: "" }];
+  }
+
+  function proySetPreview(title, slides, cur) {
+    proy.cur = cur;
+    proy.prevSlides = slides;
+    $("proyPrevTitle").textContent = title || "";
+    $("btnProyShowFirst").classList.toggle("hidden", !slides.length);
+    $("btnProyAddOrder").classList.toggle("hidden", !cur);
+    $("proyPreview").innerHTML = slides.map((s, i) => `<div class="proy-slide" data-pslide="${i}" dir="auto">
+        <div class="proy-slide-t">${escapeHtml(s.footer || s.title)}</div><div class="proy-slide-b">${escapeHtml(s.body.slice(0, 260))}</div>
+        <button type="button" class="btn btn-primary btn-xs" data-pshow="${i}">${proyEs() ? "Mostrar" : "Show"}</button></div>`).join("");
+  }
+
+  function proyShowFrom(slides, i) {
+    proy.slides = slides;
+    proyShow(i);
+  }
+
+  function proyShow(i) {
+    if (!proy.slides.length) return;
+    proy.idx = Math.max(0, Math.min(proy.slides.length - 1, i));
+    const s = proy.slides[proy.idx];
+    sendWs({ type: "present_slide", slide: { kind: "text", style: s.style, title: s.title.slice(0, 140), body: s.body.slice(0, 3000), footer: (s.footer || "").slice(0, 200) } });
+    $("proyCtl").classList.remove("hidden");
+    $("proyCtlLbl").textContent = `${s.title.slice(0, 40)} · ${proy.idx + 1}/${proy.slides.length}`;
+    document.querySelectorAll("#proyPreview .proy-slide").forEach((el) => el.classList.toggle("on", proy.prevSlides === proy.slides && Number(el.dataset.pslide) === proy.idx));
+  }
+
+  function proyBlack() { sendWs({ type: "present_slide", slide: { kind: "text", style: "text", title: "", body: "", footer: "" } }); }
+  function proyStop() {
+    sendWs({ type: "present_slide", slide: null });
+    proy.idx = -1;
+    $("proyCtl").classList.add("hidden");
+  }
+
+  async function proyFindBible(refOverride, verOverride, altOverride) {
+    const es = proyEs();
+    const ref = (refOverride ?? $("proyRef").value).trim();
+    const ver = verOverride || $("proyVer").value || proy.defVer;
+    if (altOverride) proy.alt = { ...altOverride };
+    if (!ref) return null;
+    $("proyBibleMsg").textContent = es ? "Buscando…" : "Looking up…";
+    const alt = Object.entries(proy.alt).map(([v, x]) => `${v}:${x}`).join(",");
+    const r = await fetch(`/api/proyector/bible?ref=${encodeURIComponent(ref)}&v=${encodeURIComponent(ver)}&alt=${encodeURIComponent(alt)}`, { headers: proyH() });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      $("proyBibleMsg").textContent = "⚠ " + ({ bad_reference: es ? "Referencia no reconocida (ej. Juan 3:16-18)" : "Reference not recognised (e.g. John 3:16-18)",
+        bible_unavailable: es ? "La fuente bíblica no responde; intenta de nuevo" : "The Bible source is not answering; try again" }[d.error] || d.error || r.status);
+      return null;
+    }
+    $("proyBibleMsg").textContent = "";
+    proy.bible = { ref, ver, data: d };
+    const slides = d.verses.map((v) => ({ style: "bible", title: `${d.ref.split(":")[0]}:${v.v} (${v.version})`, body: v.text, footer: "", v: v.v, version: v.version }));
+    proySetPreview(`${d.ref} (${ver})`, slides, { kind: "bible", ref, version: ver, alt: { ...proy.alt } });
+    // per-verse version switch (RVR1960 <-> RV1909) for the Spanish versions
+    if (ver === "RVR1960" || ver === "RV1909") {
+      const other = ver === "RVR1960" ? "RV1909" : "RVR1960";
+      document.querySelectorAll("#proyPreview .proy-slide").forEach((el) => {
+        const s = slides[Number(el.dataset.pslide)];
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "btn btn-ghost btn-xs"; b.dataset.palt = String(s.v);
+        b.textContent = s.version === ver ? other : ver;
+        el.appendChild(b);
+      });
+    }
+    return slides;
+  }
+
+  async function proySaveAgenda() {
+    try {
+      const r = await fetch(`/api/proyector/agenda/${encodeURIComponent(state.room.code)}`, { method: "PUT", headers: proyH(true), body: JSON.stringify({ entries: proy.agenda }) });
+      const d = await r.json();
+      if (d.entries) proy.agenda = d.entries;
+    } catch (_) {}
+    proyRenderOrder();
+  }
+
+  function proyEntryLabel(e) {
+    if (e.kind === "item") { const it = proy.items.find((x) => x.id === e.id); return it ? `${PROY_ICON[it.kind] || ""} ${it.title}` : "?"; }
+    if (e.kind === "bible") return `📖 ${e.ref} (${e.version}${Object.keys(e.alt || {}).length ? " + RV1909" : ""})`;
+    return `📝 ${e.title}`;
+  }
+
+  function proyRenderOrder() {
+    $("proyOrder").innerHTML = proy.agenda.length ? proy.agenda.map((e, i) => `<div class="proy-ord">
+        <button type="button" class="proy-item" data-pord="${i}">${i + 1}. ${escapeHtml(proyEntryLabel(e))}</button>
+        <button type="button" class="btn btn-ghost btn-xs" data-pup="${i}">▲</button><button type="button" class="btn btn-ghost btn-xs" data-pdown="${i}">▼</button>
+        <button type="button" class="btn btn-ghost btn-xs" data-prm="${i}">✕</button></div>`).join("")
+      : `<div class="muted">${proyEs() ? "Vacío. Agrega con «+ Orden» desde la Biblioteca o la Biblia." : "Empty. Add with '+ Order' from the Library or the Bible."}</div>`;
+  }
+
+  async function proyOpenEntry(e) {
+    if (e.kind === "item") {
+      const it = proy.items.find((x) => x.id === e.id);
+      if (it) proySetPreview(it.title, proySlidesForItem(it), { kind: "item", id: it.id });
+    } else if (e.kind === "bible") {
+      await proyFindBible(e.ref, e.version, e.alt || {});
+    } else {
+      proySetPreview(e.title, [{ style: "text", title: e.title, body: e.body || "", footer: "" }], null);
+    }
+  }
+
+  async function proyImport() {
+    const es = proyEs();
+    const files = $("proyFiles").files;
+    if (!files || !files.length) return;
+    const fd = new FormData();
+    for (const f of files) fd.append("file", f, f.name);
+    $("proyImportMsg").textContent = es ? "Importando…" : "Importing…";
+    try {
+      const r = await fetch("/api/proyector/import", { method: "POST", headers: proyH(), body: fd });
+      const d = await r.json();
+      $("proyImportMsg").textContent = r.ok ? `✓ ${d.added} ${es ? "agregados" : "added"}${d.failed && d.failed.length ? " · ⚠ " + d.failed.join(", ") : ""}` : "⚠ " + (d.error || r.status);
+      $("proyFiles").value = "";
+      await proyLoad();
+    } catch (err) { $("proyImportMsg").textContent = "⚠ " + err.message; }
+  }
+
+  async function proyNewCard() {
+    const title = $("proyNewTitle").value.trim(), body = $("proyNewBody").value.trim();
+    if (!title) return;
+    const r = await fetch("/api/proyector/library", { method: "POST", headers: proyH(true), body: JSON.stringify({ kind: "text", title, body }) });
+    if (r.ok) { $("proyNewTitle").value = ""; $("proyNewBody").value = ""; await proyLoad(); proyTab("lib"); }
+  }
+
+  function proyKeys(e) {
+    if (proy.idx < 0 || !proy.slides.length) return;
+    const t = e.target;
+    if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
+    if (document.querySelector(".modal:not(.hidden)")) return;
+    if (e.key === "ArrowRight" || e.key === "PageDown") { e.preventDefault(); proyShow(proy.idx + 1); }
+    else if (e.key === "ArrowLeft" || e.key === "PageUp") { e.preventDefault(); proyShow(proy.idx - 1); }
+    else if (e.key === "b" || e.key === "B") { e.preventDefault(); proyBlack(); }
+    else if (e.key === "Escape") { proyStop(); }
+  }
+
+  function proyWire() {
+    $("btnProy").addEventListener("click", proyOpen);
+    $("btnProyOpen").addEventListener("click", proyOpen);
+    $("btnProyClose").addEventListener("click", () => closeModal("modalProy"));
+    document.querySelectorAll("#modalProy [data-ptab]").forEach((b) => b.addEventListener("click", () => proyTab(b.dataset.ptab)));
+    $("proySearch").addEventListener("input", proyRenderLib);
+    $("proyLibList").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-pitem]");
+      const it = b && proy.items.find((x) => x.id === b.dataset.pitem);
+      if (it) proySetPreview(it.title, proySlidesForItem(it), { kind: "item", id: it.id });
+    });
+    $("btnProyFind").addEventListener("click", () => { proy.alt = {}; proyFindBible(); });
+    $("proyRef").addEventListener("keydown", (e) => { if (e.key === "Enter") { proy.alt = {}; proyFindBible(); } });
+    $("proyPreview").addEventListener("click", async (e) => {
+      const sh = e.target.closest("[data-pshow]");
+      if (sh) { proyShowFrom(proy.prevSlides, Number(sh.dataset.pshow)); return; }
+      const al = e.target.closest("[data-palt]");
+      if (al && proy.bible) {
+        const v = al.dataset.palt;
+        const base = proy.bible.ver;
+        if (proy.alt[v]) delete proy.alt[v]; else proy.alt[v] = base === "RVR1960" ? "RV1909" : "RVR1960";
+        await proyFindBible(proy.bible.ref, base);
+      }
+    });
+    $("btnProyShowFirst").addEventListener("click", () => { proyShowFrom(proy.prevSlides || [], 0); closeModal("modalProy"); });
+    $("btnProyAddOrder").addEventListener("click", async () => {
+      if (!proy.cur) return;
+      proy.agenda.push(proy.cur.kind === "bible" ? { kind: "bible", ref: proy.cur.ref, version: proy.cur.version, alt: proy.cur.alt || {} } : proy.cur);
+      await proySaveAgenda();
+      toast(proyEs() ? "Agregado al orden del culto" : "Added to the order of service");
+    });
+    $("proyOrder").addEventListener("click", async (e) => {
+      const o = e.target.closest("[data-pord]"), up = e.target.closest("[data-pup]"), dn = e.target.closest("[data-pdown]"), rm = e.target.closest("[data-prm]");
+      if (o) { await proyOpenEntry(proy.agenda[Number(o.dataset.pord)]); return; }
+      const i = Number((up || dn || rm || {}).dataset?.pup ?? (up || dn || rm || {}).dataset?.pdown ?? (up || dn || rm || {}).dataset?.prm);
+      if (Number.isNaN(i)) return;
+      if (rm) proy.agenda.splice(i, 1);
+      else if (up && i > 0) [proy.agenda[i - 1], proy.agenda[i]] = [proy.agenda[i], proy.agenda[i - 1]];
+      else if (dn && i < proy.agenda.length - 1) [proy.agenda[i + 1], proy.agenda[i]] = [proy.agenda[i], proy.agenda[i + 1]];
+      await proySaveAgenda();
+    });
+    $("btnProyImport").addEventListener("click", proyImport);
+    $("btnProyNewCard").addEventListener("click", proyNewCard);
+    $("btnProyPrev").addEventListener("click", () => proyShow(proy.idx - 1));
+    $("btnProyNext").addEventListener("click", () => proyShow(proy.idx + 1));
+    $("btnProyBlack").addEventListener("click", proyBlack);
+    $("btnProyStop").addEventListener("click", proyStop);
+    document.addEventListener("keydown", proyKeys);
+  }
+
   // ==================== IP CAMERAS (v2.6, John 30 Nov 2026) ====================
   const camState = { list: [], showing: null, timer: null };
 
@@ -3052,6 +3311,7 @@
       imgEl.classList.remove("hidden");
       txtEl.classList.add("hidden");
     } else {
+      txtEl.dataset.style = s.style || "";
       $("activeSlideTitle").textContent = s.title || "";
       $("activeSlideBody").textContent = s.body || "";
       $("activeSlideFooter").textContent = s.footer || "";
@@ -3871,6 +4131,7 @@
     const capCloseSoon = () => setTimeout(() => { $("popCaptions").classList.add("hidden"); $("capPopAsk").classList.add("hidden"); }, 250);
     $("selCapRead").addEventListener("change", (e) => { capStore("capAsked", "1"); capSetPrefs(e.target.value, undefined); capCloseSoon(); });
     $("selCapSpeak").addEventListener("change", (e) => { capStore("capAsked", "1"); capSetPrefs(undefined, e.target.value); capCloseSoon(); });
+    proyWire();
     $("btnCameras").addEventListener("click", openCamerasModal);
     $("btnCamClose").addEventListener("click", closeCamerasModal);
     $("btnCamClose2").addEventListener("click", closeCamerasModal);

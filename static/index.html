@@ -8,7 +8,7 @@
   <link id="manifestLink" rel="manifest" href="/manifest.webmanifest?brand=alertness" />
   <link id="iconLink" rel="icon" type="image/png" href="/static/icon-alertness-192.png" />
   <link id="appleIconLink" rel="apple-touch-icon" href="/static/icon-alertness-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261130f" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261130g" />
 </head>
 <body>
   <!-- ==================== WORKPLACE SHELL (HOME / SCHEDULE / RECORDINGS / STREAMING / DOWNLOAD) ==================== -->
@@ -841,6 +841,11 @@
           <span class="zlbl" id="lblPauseRec" data-i18n="z_pause">Pause</span>
         </button>
 
+        <button id="btnProy" class="zbtn mod-only hidden" type="button">
+          <span class="zico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M12 16v4M8 20h8M7 8h10M7 11.5h6"/></svg></span>
+          <span class="zlbl" id="lblProy">Proyector</span>
+        </button>
+
         <button id="btnCameras" class="zbtn mod-only hidden" type="button">
           <span class="zico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 7h11a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H3z"/><path d="m16 10 5-3v10l-5-3"/><circle cx="8" cy="12" r="2"/></svg></span>
           <span class="zlbl" id="lblCameras">Cameras</span>
@@ -1015,6 +1020,64 @@
     </div>
   </div>
 
+  <!-- v2.5 Proyector: library, Bible, order of service (host / co-hosts); everyone sees a ~1 KB text slide -->
+  <div id="modalProy" class="modal hidden">
+    <div class="modal-card lg proy-card">
+      <div class="modal-head">
+        <h3 id="proyTitle">Proyector</h3>
+        <button class="icon-close" id="btnProyClose" type="button">✕</button>
+      </div>
+      <div class="proy-tabs">
+        <button type="button" class="seg-opt active" data-ptab="lib" id="ptLib">Biblioteca</button>
+        <button type="button" class="seg-opt" data-ptab="bible" id="ptBible">Biblia</button>
+        <button type="button" class="seg-opt" data-ptab="order" id="ptOrder">Orden del culto</button>
+        <button type="button" class="seg-opt" data-ptab="import" id="ptImport">Importar</button>
+      </div>
+      <div class="proy-body">
+        <div class="proy-left">
+          <div class="proy-pane" id="pLib">
+            <input id="proySearch" type="search" maxlength="60" placeholder="Buscar…" />
+            <div id="proyLibList" class="proy-list"></div>
+          </div>
+          <div class="proy-pane hidden" id="pBible">
+            <div class="proy-row"><input id="proyRef" type="text" maxlength="60" placeholder="Juan 3:16-18" />
+              <select id="proyVer"></select><button id="btnProyFind" class="btn btn-primary btn-sm" type="button">Buscar</button></div>
+            <div id="proyBibleMsg" class="muted" style="font-size:.85rem;"></div>
+          </div>
+          <div class="proy-pane hidden" id="pOrder">
+            <div id="proyOrder" class="proy-list"></div>
+            <small class="muted" id="proyOrderNote"></small>
+          </div>
+          <div class="proy-pane hidden" id="pImport">
+            <p class="muted" id="proyImportHelp" style="font-size:.85rem;"></p>
+            <input id="proyFiles" type="file" multiple accept=".txt,.xml,.html,.htm,.docx" />
+            <button id="btnProyImport" class="btn btn-primary btn-sm" type="button">Importar</button>
+            <div id="proyImportMsg" class="muted" style="font-size:.85rem;margin:6px 0 12px;"></div>
+            <input id="proyNewTitle" type="text" maxlength="140" placeholder="Título de la tarjeta" />
+            <textarea id="proyNewBody" rows="4" maxlength="3000" placeholder="Texto (anuncios, puntos del sermón…)"></textarea>
+            <button id="btnProyNewCard" class="btn btn-secondary btn-sm" type="button">Guardar tarjeta</button>
+          </div>
+        </div>
+        <div class="proy-right">
+          <div class="proy-prev-head"><b id="proyPrevTitle"></b>
+            <span><button id="btnProyAddOrder" class="btn btn-ghost btn-xs hidden" type="button">+ Orden</button>
+            <button id="btnProyShowFirst" class="btn btn-primary btn-xs hidden" type="button">▶ Mostrar</button></span></div>
+          <div id="proyPreview" class="proy-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Proyector control bar (only the person projecting sees it) -->
+  <div id="proyCtl" class="proy-ctl hidden">
+    <button id="btnProyPrev" type="button" title="←">◀</button>
+    <span id="proyCtlLbl"></span>
+    <button id="btnProyNext" type="button" title="→">▶</button>
+    <button id="btnProyBlack" type="button" title="B">■</button>
+    <button id="btnProyStop" type="button" title="Esc">✕</button>
+    <button id="btnProyOpen" type="button">☰</button>
+  </div>
+
   <!-- v2.6 IP cameras: host / co-host monitor -->
   <div id="modalCameras" class="modal hidden">
     <div class="modal-card lg">
@@ -1161,6 +1224,6 @@
   <script src="/static/vbg.js?v=20261129l"></script>
   <script src="/static/wb.js?v=20261129f"></script>
   <script src="/static/hymn_synth.js?v=20261129f"></script>
-  <script src="/static/app.js?v=20261130m"></script>
+  <script src="/static/app.js?v=20261130n"></script>
 </body>
 </html>
