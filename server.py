@@ -34,6 +34,7 @@ from typing import Any
 from aiohttp import WSMsgType, web
 
 import media_pipeline as MP
+import proyector as PJ
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = MP.DATA_DIR
@@ -893,6 +894,164 @@ async def caption_phrase(room: "Room", peer: "Peer", raw: bytes) -> str:
            "at": int(time.time() * 1000)}
     await asyncio.gather(*[send_json(p.ws, msg) for p in list(room.peers.values()) if p.cap_read], return_exceptions=True)
     return "ok"
+
+
+# ------------------------------------------------------------------ Proyector (v2.5, John 30 Nov 2026)
+PROY_BIBLE = PJ.Bible(DATA_DIR / "bible_cache", user_agent=TURN_UA["User-Agent"],
+                      bolls_base=(MP.read_dotenv_val("MEETINGS_BOLLS_BASE") or PJ.BOLLS_BASE),
+                      getbible_base=(MP.read_dotenv_val("MEETINGS_GETBIBLE_BASE") or PJ.GETBIBLE_BASE))
+PROY_LIB = PJ.Library(DATA_DIR / "library")
+PROY_IMPORT_MAX = 2 * 1024 * 1024
+
+
+def _proy_auth(request: web.Request) -> tuple[str, str, str] | None:
+    """(brand, who, room code) for the logged-in host (any room, ?brand= or the site's brand) or a host/co-host of a
+    live room (X-Room-Code + X-Mod-Token: only that room's brand and that room's agenda)."""
+    code = clean_code(request.headers.get("X-Room-Code", ""))
+    tok = request.headers.get("X-Mod-Token", "").strip()
+    room = ROOMS.get(code) if code else None
+    if room is not None and tok and _mod_token_ok(room, tok):
+        return room.brand, "co-host", code
+    if is_host_authenticated(request):
+        b = brand_or_site(request.query.get("brand"), request)
+        return (room.brand if room is not None else b), "host", code
+    return None
+
+
+def _proy_deny() -> web.Response:
+    return web.json_response({"error": "host_or_cohost_required"}, status=401)
+
+
+async def handle_proy_bible(request: web.Request) -> web.Response:
+    a = _proy_auth(request)
+    if not a:
+        return _proy_deny()
+    brand = a[0]
+    ref = PJ.parse_ref(request.query.get("ref", "")[:60])
+    if not ref:
+        return web.json_response({"error": "bad_reference"}, status=400)
+    ver = request.query.get("v") or PJ.DEFAULT_VERSION.get(brand, "RVR1960")
+    if ver not in PJ.VERSIONS:
+        return web.json_response({"error": "bad_version", "versions": list(PJ.VERSIONS)}, status=400)
+    alt: dict[int, str] = {}
+    for part in request.query.get("alt", "")[:600].split(","):
+        if ":" in part:
+            n, v = part.split(":", 1)
+            if n.strip().isdigit() and v.strip() in PJ.VERSIONS:
+                alt[int(n)] = v.strip()
+    try:
+        verses = await PJ_passage(ref, ver, alt)
+    except ValueError:
+        return web.json_response({"error": "bad_reference"}, status=400)
+    except Exception:
+        return web.json_response({"error": "bible_unavailable"}, status=503)
+    if not verses:
+        return web.json_response({"error": "verses_not_found"}, status=404)
+    lang = PJ.VERSIONS[ver]["lang"]
+    return web.json_response({"ref": PJ.format_ref(ref, lang), "version": ver, "verses": verses})
+
+
+async def PJ_passage(ref: dict[str, Any], ver: str, alt: dict[int, str]) -> list[dict[str, Any]]:
+    return await asyncio.wait_for(PROY_BIBLE.passage(ref, ver, alt), 25)
+
+
+async def handle_proy_library(request: web.Request) -> web.Response:
+    a = _proy_auth(request)
+    if not a:
+        return _proy_deny()
+    brand = a[0]
+    return web.json_response({"brand": brand, "items": PROY_LIB.items(brand), "versions": list(PJ.VERSIONS),
+                              "defaultVersion": PJ.DEFAULT_VERSION.get(brand, "RVR1960")})
+
+
+async def handle_proy_library_put(request: web.Request) -> web.Response:
+    a = _proy_auth(request)
+    if not a:
+        return _proy_deny()
+    try:
+        raw = await request.json()
+    except Exception:
+        return web.json_response({"error": "bad_json"}, status=400)
+    if not isinstance(raw, dict):
+        return web.json_response({"error": "bad_item"}, status=400)
+    res = await PROY_LIB.upsert(a[0], raw, a[1])
+    if isinstance(res, str):
+        return web.json_response({"error": res}, status=400)
+    return web.json_response({"ok": True, "item": res})
+
+
+async def handle_proy_library_delete(request: web.Request) -> web.Response:
+    a = _proy_auth(request)
+    if not a:
+        return _proy_deny()
+    ok = await PROY_LIB.delete(a[0], request.match_info.get("item", "")[:24])
+    return web.json_response({"ok": ok}, status=200 if ok else 404)
+
+
+async def handle_proy_import(request: web.Request) -> web.Response:
+    """Songs from plain text (.txt), OpenLyrics (.xml with <song>) or OpenSong (.xml with <lyrics>)."""
+    a = _proy_auth(request)
+    if not a:
+        return _proy_deny()
+    try:
+        reader = await request.multipart()
+    except Exception:
+        return web.json_response({"error": "multipart_required"}, status=400)
+    songs: list[dict[str, Any]] = []
+    failed: list[str] = []
+    n = 0
+    while True:
+        part = await reader.next()
+        if part is None:
+            break
+        if part.name != "file":
+            continue
+        n += 1
+        if n > 50:
+            break
+        name = Path(part.filename or "cancion.txt").name[:120]
+        raw = b""
+        while True:
+            chunk = await part.read_chunk(65536)
+            if not chunk:
+                break
+            raw += chunk
+            if len(raw) > PROY_IMPORT_MAX:
+                return web.json_response({"error": "file_too_large", "file": name}, status=413)
+        try:
+            low = name.lower()
+            if low.endswith(".txt"):
+                text = raw.decode("utf-8-sig", "replace")
+                song = PJ.song_from_text(Path(name).stem, text)
+            elif low.endswith(".xml") or b"<song" in raw[:400] or b"<lyrics" in raw:
+                song = PJ.song_from_openlyrics(raw) if b"openlyrics" in raw[:600].lower() else PJ.song_from_opensong(raw)
+            else:
+                song = PJ.song_from_opensong(raw)  # OpenSong files often have no extension
+        except Exception:
+            song = None
+        if song:
+            songs.append(song)
+        else:
+            failed.append(name)
+    added, bad = await PROY_LIB.add_many(a[0], songs, a[1]) if songs else (0, 0)
+    return web.json_response({"ok": True, "added": added, "failed": failed + ([f"{bad} over the limit"] if bad else [])})
+
+
+async def handle_proy_agenda(request: web.Request) -> web.Response:
+    a = _proy_auth(request)
+    if not a:
+        return _proy_deny()
+    code = clean_code(request.match_info.get("code", ""))
+    if a[1] != "host" and code != a[2]:
+        return _proy_deny()
+    if request.method == "GET":
+        return web.json_response({"code": code, "entries": PROY_LIB.agenda(a[0], code)})
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "bad_json"}, status=400)
+    entries = await PROY_LIB.set_agenda(a[0], code, (body or {}).get("entries") if isinstance(body, dict) else None, a[1])
+    return web.json_response({"ok": True, "code": code, "entries": entries})
 
 
 async def handle_caption_audio(request: web.Request) -> web.Response:
@@ -2765,6 +2924,8 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                             "body": str(slide.get("body") or "")[:3000],
                             "footer": str(slide.get("footer") or "")[:200],
                         }
+                        if slide.get("style") in ("song", "bible", "greek", "text"):
+                            current_room.active_slide["style"] = slide["style"]
                     if current_room.wb_open:
                         current_room.wb_open = False
                         await broadcast(current_room, {"type": "wb_state", "whiteboard": current_room.wb_state()})
@@ -3269,6 +3430,13 @@ def create_app() -> web.Application:
     app.router.add_get("/api/schedules/{sid}/ics", handle_schedule_ics)
     app.router.add_get("/api/rooms/{code}/live_view", handle_room_live_view)
     app.router.add_post("/api/rooms/{code}/caption", handle_caption_audio)
+    app.router.add_get("/api/proyector/bible", handle_proy_bible)
+    app.router.add_get("/api/proyector/library", handle_proy_library)
+    app.router.add_post("/api/proyector/library", handle_proy_library_put)
+    app.router.add_delete("/api/proyector/library/{item}", handle_proy_library_delete)
+    app.router.add_post("/api/proyector/import", handle_proy_import)
+    app.router.add_get("/api/proyector/agenda/{code}", handle_proy_agenda)
+    app.router.add_put("/api/proyector/agenda/{code}", handle_proy_agenda)
     app.router.add_get("/api/integrations", handle_get_integrations)
     app.router.add_post("/api/integrations", handle_save_integrations)
     app.router.add_get("/api/recordings", handle_list_recordings)
