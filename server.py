@@ -1425,7 +1425,7 @@ async def handle_create_room(request: web.Request) -> web.Response:
     except Exception:
         data = {}
     brand = brand_or_site(data.get("brand"), request)
-    default_title = {"bh": "Reunión Bautistas Históricos", "ab": "Alertness Books Meeting"}.get(brand, "Alertness Meeting")
+    default_title = {"bh": "Reunión Bautistas Históricos", "ab": "Alertness Books Meeting"}.get(brand, "Avance de Asesoría")
     title = str(data.get("title") or "").strip()[:80] or default_title
     # Empty box = the site's main room, so every host and guest lands in the SAME room (29 Nov test: two hosts got
     # two random rooms and nobody else could find either).
@@ -2059,7 +2059,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     brand = _main_room_brand(code) or brand
                     room = Room(
                         code=code,
-                        title=title or {"bh": "Reunión Bautistas Históricos", "ab": "Alertness Books Meeting"}.get(brand, "Alertness Meeting"),
+                        title=title or {"bh": "Reunión Bautistas Históricos", "ab": "Alertness Books Meeting"}.get(brand, "Avance de Asesoría"),
                         brand=brand,
                         passcode="" if code in MAIN_ROOMS.values() else passcode[:32],
                         waiting_room=bool(data.get("waitingRoom", True)),
