@@ -656,7 +656,7 @@ def turn_release(peer: "Peer | None") -> None:
 
 
 # --- Live subtitles (Cloudflare Workers AI) ----------------------------------------------------------------------
-CAPTION_LANGS = ("en", "es", "it", "pt", "fr", "bn", "hi", "ur", "ml", "ko", "yo", "sw", "ln", "am", "af", "id", "vi")
+CAPTION_LANGS = ("en", "es", "it", "pt", "fr", "bn", "hi", "ur", "ml", "ko", "yo", "sw", "ln", "am", "af", "id", "vi", "ar", "fa")
 AI_ACCOUNT_ID = (MP.read_dotenv_val("MEETINGS_AI_ACCOUNT_ID") or MP.read_dotenv_val("CLOUDFLARE_ACCOUNT_ID") or "").strip()
 AI_TOKEN = (MP.read_dotenv_val("MEETINGS_AI_TOKEN") or "").strip()
 AI_API_BASE = (MP.read_dotenv_val("MEETINGS_AI_API_BASE") or "https://api.cloudflare.com/client/v4").strip().rstrip("/")
@@ -665,7 +665,7 @@ AI_MT_MODEL = (MP.read_dotenv_val("MEETINGS_AI_MT_MODEL") or "@cf/meta/llama-4-s
 CAPTION_LANG_NAMES = {"en": "English", "es": "Spanish", "it": "Italian", "pt": "Portuguese", "fr": "French",
                       "bn": "Bengali", "hi": "Hindi", "ur": "Urdu", "ml": "Malayalam", "ko": "Korean", "yo": "Yoruba",
                       "sw": "Swahili", "ln": "Lingala", "am": "Amharic", "af": "Afrikaans", "id": "Indonesian",
-                      "vi": "Vietnamese"}
+                      "vi": "Vietnamese", "ar": "Arabic", "fa": "Persian (Farsi)"}
 # Cost (Cloudflare price list, 30 Nov): Whisper turbo 46.63 neurons per audio minute; m2m100 31,050 neurons per million
 # tokens in and out. The free pool is 10,000 neurons a day, so the default ceiling stays inside it (USD 0).
 # John 30 Nov: "zero or very low": 20,000 neurons a day at most = the free 10,000 + at most ~USD 0.11 a day

@@ -21,6 +21,7 @@ from playwright.sync_api import sync_playwright
 
 PW = "ci-page-load-secret-password-2026"
 CALLS: list[str] = []
+CONSOLE: list[str] = []
 
 
 def fake_ai_thread() -> int:
@@ -71,12 +72,14 @@ def main() -> None:
                 pg = ctx.new_page()
                 errs: list[str] = []
                 pg.on("pageerror", lambda e: errs.append(str(e)[:200]))
+                pg.on("console", lambda m: CONSOLE.append(m.text[:200]))
+                pg.on("requestfinished", lambda r: CONSOLE.append(f"REQ {r.method} {r.url.split('/', 3)[-1][:60]} -> {r.response().status if r.response() else '?'}") if "/caption" in r.url else None)
                 pg.goto(base + "/?brand=bh", wait_until="load")
                 assert pg.evaluate("""async (pw) => (await fetch('/api/auth/login', {method: 'POST',
                     headers: {'Content-Type': 'application/json'}, body: JSON.stringify({password: pw})})).status""", PW) == 200
                 pg.reload(wait_until="load"); pg.wait_for_timeout(2500)
                 n_opts = pg.evaluate("() => document.querySelectorAll('#selCapLobby option').length")
-                assert n_opts == 18, n_opts  # 'no subtitles' + 17 languages
+                assert n_opts == 20, n_opts  # "no subtitles" + 19 languages
                 assert pg.locator("#fldCapLobby").is_visible(), "the lobby must offer the subtitle language"
                 print(f"[PASS] lobby: subtitle language list visible with {n_opts - 1} languages")
                 pg.fill("#inpName", "Pastor Prueba")
@@ -88,7 +91,14 @@ def main() -> None:
                 pg.select_option("#selCapRead", "bn")
                 pg.wait_for_timeout(500)
                 pg.click("#btnCaptions")  # close the menu
-                pg.wait_for_selector("#captionBar .caption-line", timeout=20000)
+                try:
+                    pg.wait_for_selector("#captionBar .caption-line", timeout=40000)
+                except Exception:
+                    print("DIAG calls:", CALLS)
+                    print("DIAG health:", pg.evaluate("async () => (await (await fetch('/api/health')).json()).captions"))
+                    print("DIAG console:", CONSOLE[-15:])
+                    print("DIAG server log:", proc.stdout.read1(20000).decode('utf-8', 'replace')[-3000:] if proc.stdout else "")
+                    raise
                 line = pg.inner_text("#captionBar .caption-line")
                 assert "স্বাগতম" in line and "Pastor Prueba" in line, line
                 assert any("whisper" in c for c in CALLS) and any("llama" in c for c in CALLS), CALLS

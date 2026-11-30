@@ -2469,7 +2469,7 @@
   const CAP_LANGS = [
     ["en", "English"], ["es", "Español"], ["it", "Italiano"], ["pt", "Português"], ["fr", "Français"],
     ["bn", "বাংলা (Bengali)"], ["hi", "हिन्दी (Hindi)"], ["ur", "اردو (Urdu)"], ["ml", "മലയാളം (Malayalam)"],
-    ["ko", "한국어 (Korean)"], ["yo", "Yorùbá"], ["sw", "Kiswahili"], ["ln", "Lingála"], ["am", "አማርኛ (Amharic)"], ["af", "Afrikaans"], ["id", "Bahasa Indonesia"], ["vi", "Tiếng Việt (Vietnamese)"],
+    ["ko", "한국어 (Korean)"], ["yo", "Yorùbá"], ["sw", "Kiswahili"], ["ln", "Lingála"], ["am", "አማርኛ (Amharic)"], ["af", "Afrikaans"], ["id", "Bahasa Indonesia"], ["vi", "Tiếng Việt (Vietnamese)"], ["ar", "العربية (Arabic)"], ["fa", "فارسی (Persian)"],
   ];
   const cap = { timer: null, ctx: null, an: null, buf: null, ms: null, track: null, srcId: "", rec: null, recStart: 0,
                 lastVoice: 0, voicedMs: 0, floor: 0.01, inFlight: 0, pausedUntil: 0 };
@@ -2528,7 +2528,7 @@
     const now = Date.now();
     state.capLines = state.capLines.filter((l) => now - l.at < 9000);
     bar.innerHTML = state.capLines.map((l) =>
-      `<div class="caption-line"><b>${escapeHtml(l.name)}:</b>${escapeHtml(l.text)}${l.tag ? `<small>(${escapeHtml(l.tag)})</small>` : ""}</div>`).join("");
+      `<div class="caption-line" dir="auto"><b>${escapeHtml(l.name)}:</b>${escapeHtml(l.text)}${l.tag ? `<small>(${escapeHtml(l.tag)})</small>` : ""}</div>`).join("");
     bar.classList.toggle("hidden", !state.capLines.length);
   }
 
