@@ -289,7 +289,8 @@
     capTicket: null,       // authorises this person's own subtitle audio
     captions: { available: false, active: false, langs: [] },
     capRead: "",           // subtitle language I read ("" = off)
-    capSpeak: "",          // language I speak ("" = detect)
+    capSpeak: "",          // native language ("" = detect)
+    capAlso: [],           // other languages I may speak (John 30 Nov)
     capLines: [],
     integrationsCache: null,
     // Composite canvas loop (shared by recording & live stream)
@@ -1327,7 +1328,7 @@
           const recDefaults = state.brand === "bh" ? ["Disco local"] : ["Local Disk"];
           setTimeout(() => startRecording({ publishIvoox: false, destLabels: recDefaults }), 800);
         }
-        sendWs({ type: "caption_prefs", read: state.capRead, speak: state.capSpeak });
+        sendWs({ type: "caption_prefs", read: state.capRead, speak: state.capSpeak, also: state.capAlso });
         capUpdateUI();
         // John 30 Nov: ask every person (the host too: 'New Meeting' skips the lobby) once per device
         if (state.captions && state.captions.available && !capLoad("capAsked")) setTimeout(capAskOnce, 1500);
@@ -2490,10 +2491,10 @@
     $("selCapSpeak").innerHTML = `<option value="">${es ? "Detectar solo (ES / EN / IT…)" : "Detect automatically (ES / EN / IT…)"}</option>` + opts;
     $("selCapLobbySpeak").innerHTML = $("selCapSpeak").innerHTML;
     $("selCapLobbySpeak").value = state.capSpeak;
-    $("lblCapLobbySpeak").textContent = es ? "Idioma(s) que hablo" : "Language(s) I speak";
+    $("lblCapLobbySpeak").textContent = es ? "Mi idioma nativo" : "My native language";
     $("capPopAsk").textContent = es
-      ? "¿Qué idioma hablas y en qué idioma quieres leer los subtítulos? Si hablas varios (por ejemplo ES, EN, IT), deja «Detectar solo»."
-      : "Which language do you speak, and which language do you want to read the subtitles in? If you speak several (e.g. ES, EN, IT), leave 'Detect automatically'.";
+      ? "¿En qué idioma quieres leer los subtítulos? ¿Cuál es tu idioma nativo y qué otros idiomas hablas?"
+      : "Which language do you want to read the subtitles in? What is your native language, and which other languages do you speak?";
     $("btnCapDone").textContent = es ? "Listo" : "Done";
     $("selCapLobby").value = state.capRead;
     $("selCapRead").value = state.capRead;
@@ -2501,11 +2502,36 @@
     $("lblCapLobby").textContent = es ? "Leer subtítulos en" : "Read subtitles in";
     $("capPopTitle").textContent = es ? "Subtítulos" : "Subtitles";
     $("lblCapRead").textContent = es ? "Leer subtítulos en" : "Read subtitles in";
-    $("lblCapSpeak").textContent = es ? "Yo hablo" : "I speak";
+    $("lblCapSpeak").textContent = es ? "Mi idioma nativo" : "My native language";
+    capRenderAlso();
     $("lblCaptions").textContent = es ? "Subtítulos" : "Subtitles";
     $("capPopNote").textContent = es
       ? "Traducción automática: puede tener errores. Con tu micrófono abierto, lo que dices se transcribe para los demás."
       : "Automatic translation: it can make mistakes. With your microphone on, what you say is transcribed for others.";
+  }
+
+  function capRenderAlso() {
+    const es = state.brand === "bh" || navigator.language.startsWith("es");
+    const names = Object.fromEntries(CAP_LANGS);
+    state.capAlso = state.capAlso.filter((c) => names[c] && c !== state.capSpeak);
+    for (const [boxId, listId, sumId] of [["capAlsoBox", "capAlsoList", "capAlsoSum"], ["capAlsoLobby", "capAlsoListLobby", "capAlsoSumLobby"]]) {
+      const list = $(listId);
+      if (!list) continue;
+      list.innerHTML = CAP_LANGS.filter(([c]) => c !== state.capSpeak).map(([c, n]) =>
+        `<label class="check-row"><input type="checkbox" value="${c}"${state.capAlso.includes(c) ? " checked" : ""}/> <span>${escapeHtml(n)}</span></label>`).join("");
+      const label = es ? "Otros idiomas que hablo" : "Other languages I speak";
+      $(sumId).textContent = state.capAlso.length ? `${label}: ${state.capAlso.map((c) => c.toUpperCase()).join(", ")}` : `${label} (${es ? "opcional" : "optional"})`;
+    }
+  }
+
+  function capAlsoChanged(e) {
+    if (!e.target || e.target.type !== "checkbox") return;
+    const c = e.target.value;
+    state.capAlso = e.target.checked ? [...new Set([...state.capAlso, c])].slice(0, 6) : state.capAlso.filter((x) => x !== c);
+    capStore("capAlso", state.capAlso.join(","));
+    capStore("capAsked", "1");
+    capRenderAlso();
+    if (state.room) sendWs({ type: "caption_prefs", also: state.capAlso, read: state.capRead, speak: state.capSpeak });
   }
 
   function capAskOnce() {
@@ -2517,9 +2543,10 @@
   }
 
   function capSetPrefs(read, speak) {
+    if (speak !== undefined) { state.capAlso = state.capAlso.filter((c) => c !== speak); capStore("capAlso", state.capAlso.join(",")); }
     if (read !== undefined) { state.capRead = read; capStore("capRead", read); }
     if (speak !== undefined) { state.capSpeak = speak; capStore("capSpeak", speak); }
-    if (state.room) sendWs({ type: "caption_prefs", read: state.capRead, speak: state.capSpeak });
+    if (state.room) sendWs({ type: "caption_prefs", read: state.capRead, speak: state.capSpeak, also: state.capAlso });
     capFillSelects();
     capUpdateUI();
   }
@@ -2533,9 +2560,11 @@
 
   function capShow(msg) {
     if (!state.capRead) return;
-    const same = msg.lang && msg.lang === state.capRead;
-    const txt = same ? msg.text : ((msg.tr && msg.tr[state.capRead]) || msg.text);
-    const tag = (!same && !(msg.tr && msg.tr[state.capRead]) && msg.lang) ? msg.lang.toUpperCase() : "";
+    // John 30 Nov: always the reader's chosen language when there is one (never another language instead)
+    const trd = msg.tr && msg.tr[state.capRead];
+    const same = !trd && msg.lang && msg.lang === state.capRead;
+    const txt = trd || msg.text;
+    const tag = (!trd && !same && msg.lang) ? msg.lang.toUpperCase() : "";
     const ms = isModerator() && msg.ms ? (msg.ms / 1000).toFixed(1) + " s" : "";
     state.capLines.push({ name: msg.name || "", text: txt, tag, ms, at: Date.now() });
     state.capLines = state.capLines.slice(-2);
@@ -3694,6 +3723,8 @@
     $("btnStartLiveStream").addEventListener("click", startLiveBroadcast);
     state.capRead = CAP_LANGS.some(([c]) => c === capLoad("capRead")) ? capLoad("capRead") : "";
     state.capSpeak = CAP_LANGS.some(([c]) => c === capLoad("capSpeak")) ? capLoad("capSpeak") : "";
+    state.capAlso = capLoad("capAlso").split(",").filter((c) => CAP_LANGS.some(([x]) => x === c)).slice(0, 6);
+    ["capAlsoList", "capAlsoListLobby"].forEach((id) => $(id)?.addEventListener("change", capAlsoChanged));
     capFillSelects();
     $("selCapLobby").addEventListener("change", (e) => { capStore("capAsked", "1"); capSetPrefs(e.target.value, undefined); });
     $("selCapLobbySpeak").addEventListener("change", (e) => { capStore("capAsked", "1"); capSetPrefs(undefined, e.target.value); });
