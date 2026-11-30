@@ -1107,7 +1107,15 @@ def room_for_empty_box(brand: str) -> str:
     # only OPEN rooms: no passcode, not locked, guests wait for admission (a private room is never revealed)
     live = [r.code for r in ROOMS.values() if r.brand == brand and r.host_id and r.host_id in r.peers
             and not r.passcode and not r.locked and r.waiting_room]
-    return live[0] if len(live) == 1 else main
+    if len(live) == 1:
+        return live[0]
+    if live or main in ROOMS:
+        return main
+    # Bob (30 Nov) opened another site while John's reunion-aai was the only meeting: nothing of this site is running,
+    # so ONE open meeting anywhere is the one he wants (its own entry password and waiting room still apply)
+    anywhere = [r.code for r in ROOMS.values() if r.host_id and r.host_id in r.peers and not r.passcode and not r.locked
+                and (r.waiting_room or r.code in MAIN_ROOMS.values())]
+    return anywhere[0] if len(anywhere) == 1 else main
 
 
 def gen_room_code() -> str:

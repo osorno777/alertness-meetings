@@ -8,7 +8,7 @@
   <link id="manifestLink" rel="manifest" href="/manifest.webmanifest?brand=alertness" />
   <link id="iconLink" rel="icon" type="image/png" href="/static/icon-alertness-192.png" />
   <link id="appleIconLink" rel="apple-touch-icon" href="/static/icon-alertness-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261130c" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261130d" />
 </head>
 <body>
   <!-- ==================== WORKPLACE SHELL (HOME / SCHEDULE / RECORDINGS / STREAMING / DOWNLOAD) ==================== -->
@@ -158,6 +158,10 @@
                     <span id="lblCapLobby">Subtítulos en mi idioma / Subtitles in my language</span>
                     <select id="selCapLobby"></select>
                   </label>
+                  <label class="field cap-avail-only hidden" id="fldCapLobbySpeak">
+                    <span id="lblCapLobbySpeak">Idioma que hablo / Language I speak</span>
+                    <select id="selCapLobbySpeak"></select>
+                  </label>
                   <a href="#" id="lnkOtherRoom" class="muted guest-only-field" style="font-size:.85rem;" data-i18n="other_room">¿Te dieron otro código de sala?</a>
                   <div id="lobbyError" class="error-banner hidden"></div>
                 </div>
@@ -181,7 +185,7 @@
               <div id="homeScheduleList" class="sched-mini-list"></div>
             </div>
 
-            <div class="card">
+            <div class="card" id="cardActiveRooms">
               <div class="card-head">
                 <h3 data-i18n="active_rooms_now">Active Rooms Right Now</h3>
                 <button id="btnRefreshRooms" class="btn btn-ghost btn-xs" type="button">↻</button>
@@ -913,9 +917,11 @@
 
     <div id="popCaptions" class="popover cap-pop hidden">
       <div class="pop-title" id="capPopTitle">Subtítulos</div>
+      <div class="cap-ask hidden" id="capPopAsk"></div>
       <label class="field" style="margin:0 0 8px;"><span id="lblCapRead">Leer subtítulos en</span><select id="selCapRead"></select></label>
       <label class="field" style="margin:0 0 6px;"><span id="lblCapSpeak">Yo hablo</span><select id="selCapSpeak"></select></label>
       <small class="muted" id="capPopNote"></small>
+      <div style="text-align:right;margin-top:8px;"><button id="btnCapDone" class="btn btn-primary btn-sm" type="button">OK</button></div>
     </div>
   </div>
 
@@ -1118,6 +1124,6 @@
   <script src="/static/vbg.js?v=20261129l"></script>
   <script src="/static/wb.js?v=20261129f"></script>
   <script src="/static/hymn_synth.js?v=20261129f"></script>
-  <script src="/static/app.js?v=20261130i"></script>
+  <script src="/static/app.js?v=20261130j"></script>
 </body>
 </html>
