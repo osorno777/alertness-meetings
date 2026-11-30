@@ -1275,6 +1275,7 @@
         break;
 
       case "joined":
+        if (Array.isArray(msg.iceServers) && msg.iceServers.length) state.iceConfig = { iceServers: msg.iceServers };
         state.waitTries = 0;
         state.waitingForHost = false;
         state.myPeerId = msg.peerId;
@@ -1586,7 +1587,7 @@
 
   function createPc(remoteId) {
     closePeerPc(remoteId);
-    const pc = new RTCPeerConnection(ICE_CONFIG);
+    const pc = new RTCPeerConnection(state.iceConfig || ICE_CONFIG);
     state.pcs.set(remoteId, pc);
 
     if (state.localStream) {

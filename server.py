@@ -431,6 +431,38 @@ def ensure_self_signed_cert(lan_ip: str) -> tuple[Path, Path] | None:
 MAIN_ROOMS = {"bh": "reunion-bh", "alertness": "reunion-aai", "ab": "reunion-ab"}  # empty room box -> this room
 
 
+# --- TURN relay (Cloudflare Realtime) for phones / strict networks ----------------------------------------------
+TURN_KEY_ID = (MP.read_dotenv_val("MEETINGS_TURN_KEY_ID") or "").strip()
+TURN_KEY_TOKEN = (MP.read_dotenv_val("MEETINGS_TURN_KEY_TOKEN") or "").strip()
+_TURN_CACHE: dict[str, Any] = {"servers": None, "until": 0.0}
+STUN_ONLY = [{"urls": ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"]}]
+
+
+async def ice_servers() -> list[dict[str, Any]]:
+    """ICE servers for an admitted participant: Cloudflare TURN credentials (cached ~2 h of a 4 h TTL) when a TURN key
+    is configured, else STUN only. Never raises; the key itself never leaves the server."""
+    if not (TURN_KEY_ID and TURN_KEY_TOKEN):
+        return STUN_ONLY
+    now = time.time()
+    if _TURN_CACHE["servers"] and now < _TURN_CACHE["until"]:
+        return _TURN_CACHE["servers"]
+    url = f"https://rtc.live.cloudflare.com/v1/turn/keys/{TURN_KEY_ID}/credentials/generate-ice-servers"
+    try:
+        import aiohttp as _ah
+        async with _ah.ClientSession(timeout=_ah.ClientTimeout(total=8)) as s:
+            async with s.post(url, json={"ttl": 14400}, headers={"Authorization": f"Bearer {TURN_KEY_TOKEN}"}) as r:
+                data = await r.json(content_type=None) if r.status in (200, 201) else {}
+        servers = data.get("iceServers")
+        if isinstance(servers, dict):
+            servers = [servers]
+        if isinstance(servers, list) and servers:
+            _TURN_CACHE.update(servers=servers, until=now + 7200)
+            return servers
+    except Exception:
+        pass
+    return STUN_ONLY
+
+
 def main_room(brand: str) -> str:
     return MAIN_ROOMS.get(brand, "reunion-aai")
 
@@ -762,6 +794,7 @@ async def admit_peer_to_room(room: Room, peer: Peer, make_host: bool = False) ->
         "peers": existing,
         "chat": room.chat[-100:],
         "whiteboard": room.wb_state(),
+        "iceServers": await ice_servers(),  # TURN only for admitted participants
         "slides": room.slides[-60:] if can_pres else [],
         "activeSlide": room.active_slide,
         "textOverlay": room.text_overlay,

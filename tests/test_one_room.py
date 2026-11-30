@@ -69,6 +69,13 @@ async def run() -> None:
             async with john.ws_connect(f"{wsb}/ws", headers=BH) as j:
                 await j.send_json({"type": "join", "room": r1["room"]["code"], "name": "Pastor John", "hostToken": r1["hostToken"]})
                 jj = await recv_until(j, "joined"); assert jj["isHost"] is True
+                # TURN: without a key only STUN is handed out; the key itself is never in any message
+                assert jj["iceServers"] == server.STUN_ONLY, jj["iceServers"]
+                server.TURN_KEY_ID, server.TURN_KEY_TOKEN = "kid-placeholder", "tok-placeholder-secret"
+                server._TURN_CACHE.update(servers=[{"urls": ["turn:turn.example:3478"], "username": "u", "credential": "c"}], until=9e12)
+                assert (await server.ice_servers())[0]["urls"] == ["turn:turn.example:3478"]
+                server.TURN_KEY_ID, server.TURN_KEY_TOKEN = "", ""
+                server._TURN_CACHE.update(servers=None, until=0.0)
                 r2 = await (await valentin.post(f"{base}/api/rooms", json={"title": "Culto"}, headers=BH)).json()
                 assert r2["room"]["code"] == "reunion-bh" and r2["existing"] is True, r2
                 async with valentin.ws_connect(f"{wsb}/ws", headers=BH) as v:
