@@ -174,7 +174,7 @@ async def run() -> None:
             print("[PASS] B4 room full, per-address socket cap (429), 2 MB body cap (413)"); n += 1
 
             # S2: passcode brute force stops after 10 tries per address and room
-            rc3 = await (await host.post(f"{base}/api/rooms", json={"brand": "bh", "passcode": "4321"})).json()
+            rc3 = await (await host.post(f"{base}/api/rooms", json={"brand": "bh", "code": "privada-s2", "passcode": "4321"})).json()  # a private room: main rooms never take a passcode
             async with host.ws_connect(f"{wsb}/ws") as h3:
                 await h3.send_json({"type": "join", "room": rc3["room"]["code"], "brand": "bh", "name": "P", "hostToken": rc3["hostToken"]})
                 await recv_until(h3, "joined")
