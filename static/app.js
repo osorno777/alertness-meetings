@@ -7,7 +7,7 @@
       title: "Reuniones Bautistas Históricos",
       sub: "Videoconferencias, Cultos en Vivo y Estudios Bíblicos",
       defaultRoomTitle: "Reunión Bautistas Históricos",
-      schedulePlaceholder: "Culto Dominical / Estudio Bíblico",
+      schedulePlaceholder: "Culto Dominical / Estudio Bíblico", codePlaceholder: "culto-dominical",
       icon: "/static/icon-bh-192.png?v=2",
       theme: "#0c1726",
     },
@@ -16,7 +16,7 @@
       title: "Alertness Meetings",
       sub: "HD Video Meetings, Recording & Live Broadcast Studio",
       defaultRoomTitle: "Avance de Asesoría",
-      schedulePlaceholder: "Avance de Asesoría / Consulting Progress Review",
+      schedulePlaceholder: "Avance de Asesoría / Consulting Progress Review", codePlaceholder: "avance-asesoria",
       icon: "/static/icon-aai-192.png?v=1",
       crestImg: "/static/icon-aai-192.png?v=1",
       theme: "#081320",
@@ -26,7 +26,7 @@
       title: "Alertness Books Meetings",
       sub: "Author Talks, Readings & Book Studies",
       defaultRoomTitle: "Alertness Books Meeting",
-      schedulePlaceholder: "Author Q&A / Book Study",
+      schedulePlaceholder: "Author Q&A / Book Study", codePlaceholder: "club-de-lectura",
       icon: "/static/icon-alertness-192.png",
       theme: "#1a1208",
     },
@@ -414,6 +414,7 @@
       if (days[idx]) btn.textContent = days[idx];
     });
     if ($("schTitle")) $("schTitle").placeholder = b.schedulePlaceholder || "";
+    for (const id of ["inpRoomCode", "schCode"]) if ($(id)) $(id).placeholder = b.codePlaceholder || "";
     if (!$("inpTitle").value.trim() || Object.values(BRANDS).some((x) => $("inpTitle").value === x.defaultRoomTitle)) {
       $("inpTitle").value = b.defaultRoomTitle;
     }
