@@ -1651,8 +1651,41 @@
       const vid = document.querySelector(`.video-tile[data-peer="${remoteId}"] video`);
       if (vid && vid.srcObject !== ms) vid.srcObject = ms;
     };
+    pc.addEventListener("connectionstatechange", () => { if (pc.connectionState === "connected") capIfRelayed(pc); });
     return pc;
   }
+
+  // Video through the Cloudflare relay (TURN) is paid beyond the free 1,000 GB a month, and in a mesh one relayed phone
+  // carries every stream in and out (John 29 Nov: "a limit that makes sense"). A relayed connection sends its video at
+  // most 300 kbps: still clear for a face or a hymnal page, about a third of the usual traffic. Both ends see the same
+  // relayed pair, so both directions are capped. Re-checked every 15 s (screen share added later, ICE restarts).
+  const RELAY_VIDEO_MAX_BPS = 300_000;
+  async function capIfRelayed(pc) {
+    try {
+      if (pc.connectionState !== "connected") return;
+      const stats = await pc.getStats();
+      const byId = new Map();
+      let pairId = null;
+      stats.forEach((r) => {
+        byId.set(r.id, r);
+        if (r.type === "transport" && r.selectedCandidatePairId) pairId = r.selectedCandidatePairId;
+      });
+      if (!pairId) stats.forEach((r) => { if (!pairId && r.type === "candidate-pair" && r.nominated && r.state === "succeeded") pairId = r.id; });
+      const pair = pairId && byId.get(pairId);
+      if (!pair) return;
+      const loc = byId.get(pair.localCandidateId), rem = byId.get(pair.remoteCandidateId);
+      if (!((loc && loc.candidateType === "relay") || (rem && rem.candidateType === "relay"))) return;
+      for (const s of pc.getSenders()) {
+        if (!s.track || s.track.kind !== "video") continue;
+        const p = s.getParameters();
+        if (!p.encodings || !p.encodings.length) p.encodings = [{}];
+        if (p.encodings.every((e) => e.maxBitrate && e.maxBitrate <= RELAY_VIDEO_MAX_BPS)) continue;
+        p.encodings.forEach((e) => { e.maxBitrate = RELAY_VIDEO_MAX_BPS; });
+        await s.setParameters(p);
+      }
+    } catch (_) {}
+  }
+  setInterval(() => { for (const pc of state.pcs.values()) capIfRelayed(pc); }, 15000);
 
   function closePeerPc(remoteId) {
     const pc = state.pcs.get(remoteId);

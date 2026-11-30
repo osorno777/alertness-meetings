@@ -443,6 +443,10 @@ _TURN_TASKS: set = set()
 TURN_REVOKE_DELAYS = (0, 2, 5, 10)  # seconds before each revoke try (a brand-new credential answers 404 for ~1-2 s)
 TURN_UA = {"User-Agent": "alertness-meetings/2.3"}  # Cloudflare answers 403 'error code 1010' to bare client signatures
 _TURN_ISSUED_AT: dict[str, float] = {}
+# Ceiling on relay credentials per day (John 29 Nov: "a limit that makes sense"): a church day is a few dozen joins;
+# past the ceiling joins fall back to STUN (direct connection) so a flood of fake joins can never run up a bill.
+TURN_DAILY_MAX = int(MP.read_dotenv_val("MEETINGS_TURN_DAILY_MAX") or "150")
+_TURN_DAY: dict[str, Any] = {"day": "", "n": 0, "warned": False}
 _TURN_ISSUED: set[str] = set()  # usernames handed out and not yet revoked (also on disk: a restart revokes leftovers)
 
 
@@ -514,6 +518,14 @@ async def ice_servers_for(peer: "Peer") -> list[dict[str, Any]]:
         return STUN_ONLY
     if time.time() < _TURN_STATE["fail_until"]:
         return STUN_ONLY  # Cloudflare failed recently: do not slow every join down
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    if _TURN_DAY["day"] != today:
+        _TURN_DAY.update(day=today, n=0, warned=False)
+    if _TURN_DAY["n"] >= TURN_DAILY_MAX:
+        if not _TURN_DAY["warned"]:
+            _TURN_DAY["warned"] = True
+            print(f"[meetings] TURN daily ceiling reached ({TURN_DAILY_MAX}); STUN only until 00:00 UTC", flush=True)
+        return STUN_ONLY
     async with _TURN_SEM:
         if time.time() < _TURN_STATE["fail_until"]:
             return STUN_ONLY  # it failed while this join waited for a slot
@@ -531,6 +543,7 @@ async def ice_servers_for(peer: "Peer") -> list[dict[str, Any]]:
             if isinstance(servers, list) and servers:
                 user = _turn_username(servers)
                 if user:
+                    _TURN_DAY["n"] += 1
                     peer.turn_username = user
                     _TURN_ISSUED.add(user)
                     _TURN_ISSUED_AT[user] = time.time()

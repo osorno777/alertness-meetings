@@ -315,6 +315,16 @@ async def run() -> None:
                 await j5.send_json({"type": "host_end"})
             print("[PASS] TURN: Cloudflare failing -> STUN only, then a 60 s pause (no join storm)"); n += 1
 
+            # daily ceiling (John 29 Nov): past it, STUN only and no Cloudflare call
+            fake.fail = False; server._TURN_STATE["fail_until"] = 0.0
+            calls = len(fake.generated)
+            server._TURN_DAY.update(day=__import__("time").strftime("%Y-%m-%d", __import__("time").gmtime()), n=server.TURN_DAILY_MAX)
+            p2 = server.Peer(peer_id="y", name="y", ws=None)  # type: ignore[arg-type]
+            assert await server.ice_servers_for(p2) == server.STUN_ONLY and len(fake.generated) == calls
+            server._TURN_DAY.update(n=0, warned=False)
+            assert server.TURN_DAILY_MAX == 150
+            print("[PASS] TURN: past the daily ceiling (150) joins get STUN only, no Cloudflare call"); n += 1
+
             # cold review of cf0da24, HIGH: a slow credential must never let a peer be seen before its own 'joined'
             fake.fail = False; server._TURN_STATE["fail_until"] = 0.0
             server.ROOMS.clear()
