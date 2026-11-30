@@ -457,6 +457,7 @@
     if (!fld) return;
     const need = !state.hostAuthed && Boolean(state.guestPwRequired && state.guestPwRequired[state.brand]);
     fld.classList.toggle("hidden", !need && !state.sitePwAsked);
+    $("rowShowSitePw")?.classList.toggle("hidden", !need && !state.sitePwAsked);
     const sw = document.querySelector(".brand-switch");
     if (sw) sw.classList.toggle("hidden", !state.hostAuthed);  // only a logged-in host switches AAI | AB | BH
   }
@@ -3286,6 +3287,11 @@
     $("selPreMic").addEventListener("change", (e) => { state.selectedMicId = e.target.value; initPreviewMedia(); });
     $("inpName").addEventListener("input", () => { saveDisplayName($("inpName").value); updatePreviewUI(); });
     $("inpRoomCode").addEventListener("input", updateDownloadLinks);
+    // Bob (30 Nov): typed the entry password, pressed Enter and nothing happened; he could not see what he typed.
+    $("chkShowSitePw")?.addEventListener("change", (e) => { $("inpSitePw").type = e.target.checked ? "text" : "password"; });
+    ["inpName", "inpSitePw", "inpRoomCode"].forEach((id) => $(id)?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); startNewOrJoin(false); }
+    }));
     $("lnkGuestCamOpts")?.addEventListener("click", (e) => {
       e.preventDefault();
       document.querySelectorAll(".guest-advanced").forEach((el) => el.classList.toggle("shown-for-guest"));
