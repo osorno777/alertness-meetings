@@ -103,6 +103,26 @@ OPENSONG = """<?xml version="1.0" encoding="UTF-8"?>
 [V2]
  Su gracia me enseñó a temer
 </lyrics></song>""".encode("utf-8")
+GLOSARIO = """<html><head><title>Glosario griego y hebreo — Van primero: el sarcasmo profético</title></head><body>
+<section class="slide active"><div class="tag"><span class="num">01</span> · Hebreo · Oseas 6:6</div><h1 class="word hebrew">חֶסֶד</h1>
+<p class="translit">ḥesed</p><p class="gloss">“Misericordia”</p><div class="ref">La clave</div><p class="note">Dios quiere <span class="hb">חֶסֶד</span>.</p></section>
+<section class="slide"><div class="tag"><span class="num">02</span> · Griego · Mateo 21:29</div><h1 class="word">μετάνοια</h1>
+<p class="translit">metanoia</p><p class="gloss">“Arrepentimiento”</p><div class="ref">La palabra</div><p class="note">Cambio de mente.</p></section>
+<script>alert('never runs')</script></body></html>""".encode("utf-8")
+
+
+def sermon_docx() -> bytes:
+    import io, zipfile
+    paras = ["BAUTISTAS HISTÓRICOS", "VAN PRIMERO: EL SARCASMO PROFÉTICO", "Los publicanos responden", "Basado en: Mateo 21:28-32 (RVR1960)",
+             "PREGUNTA CENTRAL: ¿Es posible?", "LOS CINCO PUNTOS PRINCIPALES DEL SERMÓN", "A. Contexto", "B. Malas noticias", "C. Buenas noticias",
+             "D. Aplicación", "E. Conclusión", "Texto Base: Mateo 21:28-32"]
+    xml = "<w:document><w:body>" + "".join(f"<w:p><w:r><w:t>{p}</w:t></w:r></w:p>" for p in paras) + "</w:body></w:document>"
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w") as z:
+        z.writestr("word/document.xml", xml)
+    return b.getvalue()
+
+
 XXE = b'<?xml version="1.0"?><!DOCTYPE song [<!ENTITY x SYSTEM "file:///c:/windows/win.ini">]><song><title>&x;</title><lyrics>[V1]\n a</lyrics></song>'
 
 
@@ -191,6 +211,19 @@ async def run() -> None:
             assert items["Castillo Fuerte"]["author"] == "Martín Lutero" and items["Castillo Fuerte"]["sections"][1] == {"label": "c", "text": "Con su poder\nnos librará"}, items["Castillo Fuerte"]
             assert items["Sublime Gracia"]["sections"][0] == {"label": "V1", "text": "Sublime gracia del Señor\nque a un infeliz salvó"}, items["Sublime Gracia"]
             print("[PASS] import: text, OpenLyrics and OpenSong songs added (chords dropped); an XML with a DOCTYPE refused"); n += 1
+            form2 = aiohttp.FormData()
+            form2.add_field("file", GLOSARIO, filename="2026 11 08 Van primero - glosario.html")
+            form2.add_field("file", sermon_docx(), filename="2026 11 08 Van primero.docx")
+            im2 = await (await john.post(f"{base}/api/proyector/import", data=form2, headers=BH)).json()
+            assert im2["added"] == 2 + 4 and im2["failed"] == [], im2
+            its = (await (await john.get(f"{base}/api/proyector/library", headers=BH)).json())["items"]
+            gk = [i for i in its if i["kind"] == "greek" and i["orig"] in ("חֶסֶד", "μετάνοια")]
+            assert len(gk) == 2 and gk[0]["script"] == "he" and gk[1]["script"] == "grc" and gk[1]["ref"] == "Mateo 21:29", gk
+            assert gk[0]["note"] == "Dios quiere חֶסֶד." and gk[0]["heading"] == "La clave" and "never runs" not in str(its)
+            ot = [i["title"] for i in its if i["kind"] == "text" and i["title"].startswith("Van Primero")]
+            assert ot == ["Van Primero: El Sarcasmo Profético", "Van Primero: El Sarcasmo Profético — Pregunta central",
+                          "Van Primero: El Sarcasmo Profético — Puntos del sermón", "Van Primero: El Sarcasmo Profético — Texto Base"], ot
+            print("[PASS] import: the sermon glossary page -> Greek/Hebrew cards (no script kept); the sermon .docx -> outline cards"); n += 1
 
             # --- co-host access, agenda, projection --------------------------------------------------------------------
             r1 = await (await john.post(f"{base}/api/rooms", json={"title": "Culto"}, headers=BH)).json()
@@ -205,7 +238,7 @@ async def run() -> None:
             vtok = (await recv_until(v, "role_changed"))["modToken"]
             VH = {**BH, "X-Room-Code": code, "X-Mod-Token": vtok}
             lv = await (await anon.get(f"{base}/api/proyector/library", headers=VH)).json()
-            assert lv["brand"] == "bh" and len(lv["items"]) == 5
+            assert lv["brand"] == "bh" and len(lv["items"]) == 11
             print("[PASS] co-host: the room's moderator token opens the BH library; a wrong token does not"); n += 1
             agenda = {"entries": [{"kind": "item", "id": s1["item"]["id"]}, {"kind": "bible", "ref": "Juan 3:16-17", "version": "RVR1960", "alt": {"17": "RV1909", "x": "RV1909"}},
                                   {"kind": "text", "title": "Anuncios", "body": "Cena el viernes"}, {"kind": "item", "id": "it_doesnotexist"}, {"kind": "bible", "ref": "nada", "version": "RVR1960"}]}
@@ -224,7 +257,7 @@ async def run() -> None:
             assert "style" not in sl2
             print("[PASS] projection: a co-host's song slide reaches everyone as text with its style; unknown styles dropped"); n += 1
             dl = await anon.delete(f"{base}/api/proyector/library/{g1['item']['id']}", headers=VH)
-            assert dl.status == 200 and len((await (await john.get(f"{base}/api/proyector/library", headers=BH)).json())["items"]) == 4
+            assert dl.status == 200 and len((await (await john.get(f"{base}/api/proyector/library", headers=BH)).json())["items"]) == 10
             print("[PASS] library: a co-host deletes a card"); n += 1
             for w in (j, v, p):
                 await w.close()

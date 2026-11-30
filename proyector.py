@@ -292,6 +292,9 @@ def clean_item(raw: dict[str, Any]) -> dict[str, Any] | None:
         it["translit"] = _s(raw.get("translit"), 300)
         it["meaning"] = _s(raw.get("meaning"), 1500)
         it["ref"] = _s(raw.get("ref"), 60)
+        it["heading"] = _s(raw.get("heading"), 140)
+        it["note"] = _s(raw.get("note"), 1500)
+        it["script"] = _s(raw.get("script"), 10) if raw.get("script") in ("he", "grc") else ""
         if not (it["orig"] or it["meaning"]):
             return None
     tags = raw.get("tags") or []
@@ -491,3 +494,75 @@ def song_from_opensong(raw: bytes) -> dict[str, Any] | None:
         if t.strip():
             buf.append(t.strip())
     return clean_item({"kind": "song", "title": title, "author": author, "sections": secs})
+
+
+# ---------------------------------------------------------------- sermon files (Valentin's house format, 30 Nov 2026)
+def _strip(h: str) -> str:
+    import html as _h
+    t = re.sub(r"<(script|style)[^>]*>.*?</\1>", "", h or "", flags=re.S | re.I)
+    t = re.sub(r"<[^>]+>", "", t)
+    return re.sub(r"\s+", " ", _h.unescape(t)).strip()
+
+
+def glossary_cards_from_html(raw: bytes) -> list[dict[str, Any]]:
+    """'Glosario griego y hebreo' page: one <section class="slide"> per word with .tag ('01 · Griego · Mateo 21:28'),
+    h1.word, p.translit, p.gloss, div.ref (heading), p.note. Read as TEXT only; the page's script never runs."""
+    h = raw[:3_000_000].decode("utf-8", "replace")
+    m = re.search(r"<title>(.*?)</title>", h, re.S | re.I)
+    deck = _strip(m.group(1)) if m else ""
+    deck = re.sub(r"^Glosario griego y hebreo\s*[—-]\s*", "", deck)[:80]
+    cards = []
+    for sec in re.findall(r'<section[^>]*class="[^"]*\bslide\b[^"]*"[^>]*>(.*?)</section>', h, re.S | re.I)[:200]:
+        def f(pat: str) -> str:
+            mm = re.search(pat, sec, re.S | re.I)
+            return _strip(mm.group(1)) if mm else ""
+        tag = f(r'<div class="tag">(.*?)</div>')
+        parts = [p.strip() for p in tag.split("·")]
+        lang = parts[1].lower() if len(parts) > 1 else ""
+        ref = parts[2] if len(parts) > 2 else ""
+        word = f(r'<h1[^>]*class="[^"]*\bword\b[^"]*"[^>]*>(.*?)</h1>')
+        it = clean_item({"kind": "greek", "title": f"{word} — {deck}" if deck else word, "orig": word,
+                         "translit": f(r'<p class="translit">(.*?)</p>'), "meaning": f(r'<p class="gloss">(.*?)</p>'),
+                         "heading": f(r'<div class="ref">(.*?)</div>'), "note": f(r'<p class="note">(.*?)</p>'), "ref": ref,
+                         "script": "he" if lang.startswith("hebr") else ("grc" if lang.startswith("grieg") or lang.startswith("greek") else ""),
+                         "tags": [deck] if deck else []})
+        if it:
+            cards.append(it)
+    return cards
+
+
+def outline_cards_from_docx(raw: bytes, max_xml: int = 8_000_000) -> list[dict[str, Any]]:
+    """Sermon .docx (house format): text cards for the title, the central question, the five points and the texts."""
+    import html as _h
+    import io
+    import zipfile
+    z = zipfile.ZipFile(io.BytesIO(raw))
+    info = z.getinfo("word/document.xml")
+    if info.file_size > max_xml:
+        raise ValueError("docx_too_large")
+    x = z.read(info).decode("utf-8", "replace")
+    paras = [_h.unescape(re.sub(r"<[^>]+>", "", p)).strip() for p in re.findall(r"<w:p[ >].*?</w:p>", x, flags=re.S)]
+    paras = [p for p in paras if p]
+    if len(paras) < 3:
+        return []
+    title = paras[1] if paras[0].upper().startswith("BAUTISTAS") and len(paras) > 1 else paras[0]
+    deck = title.title()[:80] if title.isupper() else title[:80]
+    cards: list[dict[str, Any]] = []
+
+    def add(t: str, body: str) -> None:
+        it = clean_item({"kind": "text", "title": t, "body": body, "tags": [deck]})
+        if it:
+            cards.append(it)
+    sub = paras[2] if len(paras) > 2 and not paras[2].lower().startswith("basado") else ""
+    based = next((p for p in paras[:8] if p.lower().startswith("basado en")), "")
+    add(deck, "\n".join(x for x in (sub, based) if x))
+    for i, p in enumerate(paras):
+        if p.upper().startswith("PREGUNTA CENTRAL"):
+            add(f"{deck} — Pregunta central", p.split(":", 1)[1].strip() if ":" in p else p)
+        if p.upper().startswith("LOS CINCO PUNTOS"):
+            pts = [q for q in paras[i + 1:i + 6] if re.match(r"^[A-E]\.\s", q)]
+            if pts:
+                add(f"{deck} — Puntos del sermón", "\n".join(pts))
+        if p.startswith("Texto Base:") or p.startswith("Textos de Apoyo:"):
+            add(f"{deck} — {p.split(':', 1)[0]}", p.split(":", 1)[1].strip())
+    return cards

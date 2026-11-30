@@ -1096,6 +1096,18 @@ async def handle_proy_import(request: web.Request) -> web.Response:
                 return web.json_response({"error": "file_too_large", "file": name}, status=413)
         try:
             low = name.lower()
+            if low.endswith((".html", ".htm")):  # sermon glossary page: Greek/Hebrew cards (text only, no script runs)
+                cards = PJ.glossary_cards_from_html(raw)
+                songs.extend(cards)
+                if not cards:
+                    failed.append(name)
+                continue
+            if low.endswith(".docx"):  # sermon document: outline cards
+                cards = PJ.outline_cards_from_docx(raw)
+                songs.extend(cards)
+                if not cards:
+                    failed.append(name)
+                continue
             if low.endswith(".txt"):
                 text = raw.decode("utf-8-sig", "replace")
                 song = PJ.song_from_text(Path(name).stem, text)
