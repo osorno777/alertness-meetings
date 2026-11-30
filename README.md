@@ -18,6 +18,8 @@ Two selectable brands in one server:
   - **Live RTMP/RTMPS Simulcast (`Go Live`):** stream simultaneously to **YouTube Live**, **Facebook Live**, and/or Custom RTMP.
   - **iVoox Podcast Auto-Feed:** live RSS 2.0 + iTunes XML feed at `/feed/ivoox.xml`.
   - **YouTube & Facebook Auto-Upload:** post-recording upload workers for Facebook Graph API v21.0 and YouTube Data API v3 (OAuth).
+- **Live Subtitles with Translation (v2.4):** each person picks a reading language (19: EN ES IT PT FR BN HI UR ML KO YO SW LN AM AF ID VI AR FA) in the lobby or the in-call Subtitles menu; the speaker's language is detected automatically. Speech goes to Cloudflare Workers AI (Whisper large-v3-turbo, then Llama 4 Scout for translation) only while subtitles are on and the mic is open; a daily neuron ceiling keeps cost at or near the free allowance. Shown only when `MEETINGS_AI_TOKEN` is verified.
+- **Co-Hosts with Full Host Powers (v2.4):** co-hosts can Go Live with the saved channels, upload recordings, make/remove co-hosts and end the meeting for all. A leaving host can hand the meeting to any participant; if the host drops, the first co-host takes over.
 - **Installable Phone & Desktop App:** Brand-aware PWA (`/manifest.webmanifest` + `/sw.js`) for Android/iOS/Desktop plus downloadable Windows, macOS, and Linux app launchers (`/download/{windows|mac|linux}`).
 
 ## Quick Start
@@ -56,6 +58,14 @@ See `.env.example` for all supported variables:
 - `FFMPEG_PATH` (optional explicit path to `ffmpeg`)
 - `MEETINGS_PODCAST_EMAIL` (contact email for `/feed/ivoox.xml`)
 - `FB_ACCESS_TOKEN` (optional fallback token for Facebook Page video uploads)
+- `MEETINGS_HOST_BRANDS` (domain -> brand map, e.g. `meet.example.com:alertness`)
+- `MEETINGS_TURN_KEY_ID` / `MEETINGS_TURN_KEY_TOKEN` (Cloudflare Realtime TURN for phones on mobile data)
+- `MEETINGS_AI_ACCOUNT_ID` / `MEETINGS_AI_TOKEN` (Cloudflare Workers AI for live subtitles; token needs Account > Workers AI > Edit)
+- `MEETINGS_CAPTION_DAILY_NEURONS` (subtitle cost ceiling per day, default 20000; 10,000/day are free)
+
+## Running a copy for another company
+
+See [docs/NEW_COMPANY_SETUP.md](docs/NEW_COMPANY_SETUP.md): own domain, own Cloudflare tunnel, rebranded `alertness` brand, separate data folder and keys.
 
 ## Use it from Claude
 
