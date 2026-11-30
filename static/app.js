@@ -1055,6 +1055,7 @@
   }
 
   async function loadIntegrations() {
+    loadCameraSettings();
     try {
       const r = await fetch("/api/integrations");
       if (!r.ok) return null;
@@ -2253,10 +2254,17 @@
         selfBrowserSurface: "exclude",  // never offer the meeting tab itself (a mirror tunnel)
         surfaceSwitching: "include",
       });
+      await beginShare(ds);
+    } catch (_) {}
+  }
+
+  // v2.6: the screen-share path for any stream (a screen, or an IP camera drawn on a canvas)
+  async function beginShare(ds, fromCamera = false) {
+    {
       state.screenStream = ds;
       state.sharing = true;
       // The browser's own "Stop sharing" bar ends the track: stop cleanly AND guide the person back to the meeting.
-      ds.getVideoTracks()[0].onended = () => { if (state.sharing) { toggleScreenShare(true); guideBackToMeeting(); } };
+      ds.getVideoTracks()[0].onended = () => { if (state.sharing) { toggleScreenShare(true); if (!fromCamera) guideBackToMeeting(); } };
       try {
         if ("Notification" in window && Notification.permission === "default") Notification.requestPermission().catch(() => {});
       } catch (_) {}
@@ -2269,7 +2277,137 @@
       await renegotiateAll();
       updateCallLabels();
       refreshStageLayout();
+    }
+  }
+
+  // ==================== IP CAMERAS (v2.6, John 30 Nov 2026) ====================
+  const camState = { list: [], showing: null, timer: null };
+
+  function camModHeaders() {
+    const h = {};
+    if (state.room && (state.modToken || state.hostToken)) { h["X-Room-Code"] = state.room.code; h["X-Mod-Token"] = state.modToken || state.hostToken; }
+    return h;
+  }
+
+  function camEs() { return state.brand === "bh" || navigator.language.startsWith("es"); }
+
+  async function openCamerasModal() {
+    const es = camEs();
+    $("camModalTitle").textContent = es ? "Cámaras" : "Cameras";
+    $("btnCamClose2").textContent = es ? "Cerrar" : "Close";
+    $("btnCamStopShow").textContent = es ? "Dejar de mostrar" : "Stop showing";
+    $("camModalNote").textContent = es
+      ? "Solo tú y los coanfitriones ven estas cámaras, hasta que eliges «Mostrar a todos»."
+      : "Only you and the co-hosts see these cameras until you choose 'Show to everyone'.";
+    $("camGrid").innerHTML = `<div class="muted">${es ? "Cargando…" : "Loading…"}</div>`;
+    openModal("modalCameras");
+    try {
+      const r = await fetch("/api/cameras", { headers: camModHeaders() });
+      const d = await r.json();
+      camState.list = d.cameras || [];
+    } catch (_) { camState.list = []; }
+    if (!camState.list.length) {
+      $("camGrid").innerHTML = `<div class="muted">${es ? "No hay cámaras. El anfitrión las agrega en «En Vivo y Subidas» → Cámaras IP." : "No cameras yet. The host adds them under 'Live & Uploads' → IP Cameras."}</div>`;
+      return;
+    }
+    $("camGrid").innerHTML = camState.list.map((c) => `
+      <div class="cam-tile" data-cam="${escapeHtml(c.id)}">
+        <img alt="" data-cam-img="${escapeHtml(c.id)}" />
+        <div class="cam-bar"><b>${escapeHtml(c.name)}</b>
+          <button class="btn btn-primary btn-xs" type="button" data-cam-show="${escapeHtml(c.id)}">${es ? "Mostrar a todos" : "Show to everyone"}</button></div>
+      </div>`).join("");
+    for (const c of camState.list) {
+      try {
+        const t = await (await fetch(`/api/cameras/${encodeURIComponent(c.id)}/ticket`, { method: "POST", headers: camModHeaders() })).json();
+        const img = document.querySelector(`[data-cam-img="${CSS.escape(c.id)}"]`);
+        if (img && t.stream) img.src = t.stream;
+      } catch (_) {}
+    }
+    $("btnCamStopShow").classList.toggle("hidden", !camState.showing);
+  }
+
+  function closeCamerasModal() {
+    // stop every preview stream except the one being shown to everyone
+    document.querySelectorAll("#camGrid img").forEach((img) => { if (!camState.showing || img !== camState.showing.img) img.src = ""; });
+    closeModal("modalCameras");
+  }
+
+  async function showCameraToEveryone(camId) {
+    const img = document.querySelector(`[data-cam-img="${CSS.escape(camId)}"]`);
+    if (!img || !img.src) return;
+    if (state.sharing) await toggleScreenShare(true);
+    const cv = document.createElement("canvas");
+    cv.width = 1280; cv.height = 720;
+    const g = cv.getContext("2d");
+    const draw = () => {
+      if (!img.naturalWidth) return;
+      const s = Math.min(cv.width / img.naturalWidth, cv.height / img.naturalHeight);
+      const w = img.naturalWidth * s, h = img.naturalHeight * s;
+      g.fillStyle = "#000"; g.fillRect(0, 0, cv.width, cv.height);
+      try { g.drawImage(img, (cv.width - w) / 2, (cv.height - h) / 2, w, h); } catch (_) {}
+    };
+    draw();
+    const stream = cv.captureStream(8);
+    camState.showing = { id: camId, img, stream };
+    clearInterval(camState.timer);
+    camState.timer = setInterval(() => {
+      if (!state.sharing || state.screenStream !== stream) { camStopShowing(false); return; }
+      draw();
+    }, 125);
+    await beginShare(stream, true);
+    $("btnCamStopShow").classList.remove("hidden");
+    closeCamerasModal();
+  }
+
+  async function camStopShowing(stopShare = true) {
+    clearInterval(camState.timer);
+    camState.timer = null;
+    const sh = camState.showing;
+    camState.showing = null;
+    if (stopShare && sh && state.sharing && state.screenStream === sh.stream) await toggleScreenShare(true);
+    if (sh && $("modalCameras").classList.contains("hidden")) sh.img.src = "";
+    $("btnCamStopShow").classList.add("hidden");
+  }
+
+  async function loadCameraSettings() {
+    const es = camEs();
+    $("camSetTitle").textContent = es ? "Cámaras IP" : "IP Cameras";
+    $("camSetSub").textContent = es
+      ? "Cámaras fijas (Tapo, Hikvision, Dahua…) por su dirección RTSP. El anfitrión y los coanfitriones las ven durante la reunión y pueden mostrar una a todos. La dirección y su contraseña quedan en el servidor."
+      : "Fixed cameras (Tapo, Hikvision, Dahua ...) by their RTSP address. Host and co-hosts can watch them during a meeting and show one to everyone. The address and its password stay on the server.";
+    $("camAddName").placeholder = es ? "Nombre (ej. Púlpito)" : "Name (e.g. Pulpit)";
+    $("btnCamAdd").textContent = es ? "Agregar" : "Add";
+    $("camAddBrand").value = state.brand;
+    try {
+      const all = [];
+      for (const b of ["alertness", "ab", "bh"]) {
+        const d = await (await fetch(`/api/cameras?brand=${b}`)).json();
+        (d.cameras || []).forEach((c) => all.push(c));
+      }
+      const names = { alertness: "Alertness AI", ab: "Alertness Books", bh: "Bautistas Históricos" };
+      $("camSetList").innerHTML = all.length ? all.map((c) => `
+        <div class="room-item"><div class="sched-meta"><div class="sched-title">${escapeHtml(c.name)}</div>
+          <div class="muted">${escapeHtml(names[c.brand] || c.brand)} · <code>${escapeHtml(c.where || "")}</code></div></div>
+          <button class="btn btn-ghost btn-xs" type="button" data-cam-del="${escapeHtml(c.id)}">${es ? "Quitar" : "Remove"}</button></div>`).join("")
+        : `<div class="muted">${es ? "Sin cámaras todavía." : "No cameras yet."}</div>`;
     } catch (_) {}
+  }
+
+  async function addCamera() {
+    const es = camEs();
+    const body = { name: $("camAddName").value.trim(), url: $("camAddUrl").value.trim(), brand: $("camAddBrand").value };
+    const r = await fetch("/api/cameras", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) {
+      $("camAddName").value = ""; $("camAddUrl").value = "";
+      $("camAddMsg").textContent = es ? "✓ Cámara agregada" : "✓ Camera added";
+      loadCameraSettings();
+    } else {
+      const msg = { bad_scheme: es ? "La dirección debe empezar con rtsp://, rtsps://, http:// o https://" : "The address must start with rtsp://, rtsps://, http:// or https://",
+        name_required: es ? "Falta el nombre" : "Name required", host_login_required: es ? "Inicia sesión como anfitrión" : "Host login required",
+        too_many_cameras: es ? "Máximo 12 cámaras" : "At most 12 cameras" }[d.error] || (es ? "Dirección no válida" : "Invalid address");
+      $("camAddMsg").textContent = "⚠ " + msg;
+    }
   }
 
   function toggleWhiteboard() {
@@ -3733,6 +3871,18 @@
     const capCloseSoon = () => setTimeout(() => { $("popCaptions").classList.add("hidden"); $("capPopAsk").classList.add("hidden"); }, 250);
     $("selCapRead").addEventListener("change", (e) => { capStore("capAsked", "1"); capSetPrefs(e.target.value, undefined); capCloseSoon(); });
     $("selCapSpeak").addEventListener("change", (e) => { capStore("capAsked", "1"); capSetPrefs(undefined, e.target.value); capCloseSoon(); });
+    $("btnCameras").addEventListener("click", openCamerasModal);
+    $("btnCamClose").addEventListener("click", closeCamerasModal);
+    $("btnCamClose2").addEventListener("click", closeCamerasModal);
+    $("btnCamStopShow").addEventListener("click", () => camStopShowing(true));
+    $("camGrid").addEventListener("click", (e) => { const b = e.target.closest("[data-cam-show]"); if (b) showCameraToEveryone(b.dataset.camShow); });
+    $("btnCamAdd").addEventListener("click", addCamera);
+    $("camSetList").addEventListener("click", async (e) => {
+      const b = e.target.closest("[data-cam-del]");
+      if (!b || !confirm(camEs() ? "¿Quitar esta cámara?" : "Remove this camera?")) return;
+      await fetch(`/api/cameras/${encodeURIComponent(b.dataset.camDel)}`, { method: "DELETE" });
+      loadCameraSettings();
+    });
     $("btnCaptions").addEventListener("click", () => { capFillSelects(); $("capPopAsk").classList.add("hidden"); togglePopover("popCaptions"); });
     fetch("/api/health").then((r) => r.json()).then((h) => { state.capsAvailable = Boolean(h.captions); capUpdateUI(); }).catch(() => {});
     $("btnStopLiveStream").addEventListener("click", () => {

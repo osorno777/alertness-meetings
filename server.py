@@ -35,6 +35,7 @@ from aiohttp import WSMsgType, web
 
 import media_pipeline as MP
 import proyector as PJ
+import cameras as CAM
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = MP.DATA_DIR
@@ -1127,6 +1128,149 @@ async def handle_proy_agenda(request: web.Request) -> web.Response:
         return web.json_response({"error": "bad_json"}, status=400)
     entries = await PROY_LIB.set_agenda(a[0], code, (body or {}).get("entries") if isinstance(body, dict) else None, a[1])
     return web.json_response({"ok": True, "code": code, "entries": entries})
+
+
+# ------------------------------------------------------------------ IP cameras (v2.6, John 30 Nov 2026)
+CAM_STORE = CAM.CameraStore(DATA_DIR / "cameras.json")
+CAM_TICKETS = CAM.Tickets()
+CAM_HUBS: dict[str, CAM.Hub] = {}
+
+
+def _cam_hub_stop_later(cam_id: str, hub: CAM.Hub) -> None:
+    async def later() -> None:
+        await asyncio.sleep(hub.idle_sec)
+        if hub.viewers == 0 and CAM_HUBS.get(cam_id) is hub:
+            await hub.stop_proc()
+            if hub.task:
+                hub.task.cancel()
+            CAM_HUBS.pop(cam_id, None)
+    asyncio.create_task(later())
+
+
+async def handle_cameras_list(request: web.Request) -> web.Response:
+    a = _proy_auth(request)
+    if not a:
+        return _proy_deny()
+    host = is_host_authenticated(request)
+    return web.json_response({"brand": a[0], "cameras": CAM_STORE.public(a[0], with_mask=host), "canEdit": host})
+
+
+async def handle_cameras_add(request: web.Request) -> web.Response:
+    if not is_host_authenticated(request):
+        return web.json_response({"error": "host_login_required"}, status=401)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "bad_json"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response({"error": "bad_json"}, status=400)
+    brand = brand_or_site(body.get("brand"), request)
+    res = await CAM_STORE.add(str(body.get("name") or ""), str(body.get("url") or ""), brand)
+    if isinstance(res, str):
+        return web.json_response({"error": res}, status=400)
+    return web.json_response({"ok": True, "camera": res})
+
+
+async def handle_cameras_delete(request: web.Request) -> web.Response:
+    if not is_host_authenticated(request):
+        return web.json_response({"error": "host_login_required"}, status=401)
+    cam_id = request.match_info.get("cam", "")[:20]
+    ok = await CAM_STORE.delete(cam_id)
+    hub = CAM_HUBS.pop(cam_id, None)
+    if hub:
+        await hub.stop_proc()
+        if hub.task:
+            hub.task.cancel()
+    return web.json_response({"ok": ok}, status=200 if ok else 404)
+
+
+async def handle_camera_ticket(request: web.Request) -> web.Response:
+    a = _proy_auth(request)
+    if not a:
+        return _proy_deny()
+    cam = CAM_STORE.get(request.match_info.get("cam", "")[:20])
+    if not cam or (cam.get("brand") != a[0] and a[1] != "host"):
+        return web.json_response({"error": "camera_not_found"}, status=404)
+    t = CAM_TICKETS.issue(cam["id"])
+    return web.json_response({"ticket": t, "stream": f"/api/cameras/{cam['id']}/mjpeg?t={t}",
+                              "snapshot": f"/api/cameras/{cam['id']}/snapshot?t={t}", "expiresIn": int(CAM.TICKET_SEC)})
+
+
+def _camera_hub(cam: dict[str, Any]) -> CAM.Hub | str:
+    hub = CAM_HUBS.get(cam["id"])
+    if hub is None:
+        if sum(1 for h in CAM_HUBS.values() if h.running()) >= CAM.MAX_RUNNING:
+            return "too_many_cameras_running"
+        ff = MP.find_ffmpeg()
+        if not ff:
+            return "ffmpeg_missing"
+        hub = CAM.Hub(ff, cam["url"])
+        CAM_HUBS[cam["id"]] = hub
+    return hub
+
+
+async def handle_camera_mjpeg(request: web.Request) -> web.StreamResponse:
+    cam_id = request.match_info.get("cam", "")[:20]
+    if not CAM_TICKETS.ok(request.query.get("t", ""), cam_id):
+        return web.json_response({"error": "ticket_required"}, status=401)
+    cam = CAM_STORE.get(cam_id)
+    if not cam:
+        return web.json_response({"error": "camera_not_found"}, status=404)
+    hub = _camera_hub(cam)
+    if isinstance(hub, str):
+        return web.json_response({"error": hub}, status=503)
+    if hub.viewers >= CAM.MAX_VIEWERS:
+        return web.json_response({"error": "too_many_viewers"}, status=503)
+    hub.viewers += 1
+    hub.last_viewer = time.time()
+    resp = web.StreamResponse(headers={"Content-Type": "multipart/x-mixed-replace; boundary=camframe",
+                                       "Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+    try:
+        await hub.start()
+        await resp.prepare(request)
+        seq, waited = 0, 0.0
+        while True:
+            frame, new_seq = await hub.next_frame(seq, 10.0)
+            if new_seq == seq:
+                waited += 10.0
+                if not hub.running() or waited >= 30.0:
+                    break  # camera unreachable / stopped sending
+                continue
+            waited, seq = 0.0, new_seq
+            await resp.write(b"--camframe\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(frame)).encode()
+                             + b"\r\n\r\n" + frame + b"\r\n")
+    except (ConnectionResetError, asyncio.CancelledError, RuntimeError):
+        pass
+    finally:
+        hub.viewers -= 1
+        hub.last_viewer = time.time()
+        if hub.viewers == 0:
+            _cam_hub_stop_later(cam_id, hub)
+    return resp
+
+
+async def handle_camera_snapshot(request: web.Request) -> web.Response:
+    cam_id = request.match_info.get("cam", "")[:20]
+    if not CAM_TICKETS.ok(request.query.get("t", ""), cam_id):
+        return web.json_response({"error": "ticket_required"}, status=401)
+    cam = CAM_STORE.get(cam_id)
+    if not cam:
+        return web.json_response({"error": "camera_not_found"}, status=404)
+    hub = _camera_hub(cam)
+    if isinstance(hub, str):
+        return web.json_response({"error": hub}, status=503)
+    hub.viewers += 1
+    try:
+        await hub.start()
+        frame, _ = await hub.next_frame(0, 12.0) if not hub.frame else (hub.frame, hub.seq)
+    finally:
+        hub.viewers -= 1
+        hub.last_viewer = time.time()
+        if hub.viewers == 0:
+            _cam_hub_stop_later(cam_id, hub)
+    if not frame:
+        return web.json_response({"error": "camera_unreachable"}, status=504)
+    return web.Response(body=frame, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 async def handle_caption_audio(request: web.Request) -> web.Response:
@@ -3518,6 +3662,12 @@ def create_app() -> web.Application:
     app.router.add_get("/api/rooms/{code}/live_view", handle_room_live_view)
     app.router.add_post("/api/rooms/{code}/caption", handle_caption_audio)
     app.router.add_get("/api/proyector/bible", handle_proy_bible)
+    app.router.add_get("/api/cameras", handle_cameras_list)
+    app.router.add_post("/api/cameras", handle_cameras_add)
+    app.router.add_delete("/api/cameras/{cam}", handle_cameras_delete)
+    app.router.add_post("/api/cameras/{cam}/ticket", handle_camera_ticket)
+    app.router.add_get("/api/cameras/{cam}/mjpeg", handle_camera_mjpeg)
+    app.router.add_get("/api/cameras/{cam}/snapshot", handle_camera_snapshot)
     app.router.add_get("/api/proyector/library", handle_proy_library)
     app.router.add_post("/api/proyector/library", handle_proy_library_put)
     app.router.add_delete("/api/proyector/library/{item}", handle_proy_library_delete)

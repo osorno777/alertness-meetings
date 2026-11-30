@@ -8,7 +8,7 @@
   <link id="manifestLink" rel="manifest" href="/manifest.webmanifest?brand=alertness" />
   <link id="iconLink" rel="icon" type="image/png" href="/static/icon-alertness-192.png" />
   <link id="appleIconLink" rel="apple-touch-icon" href="/static/icon-alertness-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261130e" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261130f" />
 </head>
 <body>
   <!-- ==================== WORKPLACE SHELL (HOME / SCHEDULE / RECORDINGS / STREAMING / DOWNLOAD) ==================== -->
@@ -450,6 +450,20 @@
             </div>
           </div>
         </div>
+
+        <!-- v2.6 IP cameras (John 30 Nov): the stream address stays on the server -->
+        <div class="card" id="cardCameras">
+          <div class="card-head"><h2 id="camSetTitle">IP Cameras</h2></div>
+          <p class="muted" id="camSetSub">Fixed cameras (Tapo, Hikvision, Dahua ...) by their RTSP address. Host and co-hosts can watch them during a meeting and show one to everyone. The address and its password stay on the server.</p>
+          <div id="camSetList" class="cam-set-list"></div>
+          <div class="cam-add-row">
+            <input id="camAddName" type="text" maxlength="60" placeholder="Name (e.g. Pulpit)" />
+            <input id="camAddUrl" type="password" maxlength="400" autocomplete="off" placeholder="rtsp://user:password@192.168.1.20:554/stream1" />
+            <select id="camAddBrand"><option value="alertness">Alertness AI</option><option value="ab">Alertness Books</option><option value="bh">Bautistas Históricos</option></select>
+            <button id="btnCamAdd" class="btn btn-primary btn-sm" type="button">Add</button>
+          </div>
+          <span id="camAddMsg" class="save-msg"></span>
+        </div>
       </section>
 
       <!-- ==================== TAB 5: DOWNLOAD APP (PHONE & COMPUTER) ==================== -->
@@ -827,6 +841,11 @@
           <span class="zlbl" id="lblPauseRec" data-i18n="z_pause">Pause</span>
         </button>
 
+        <button id="btnCameras" class="zbtn mod-only hidden" type="button">
+          <span class="zico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 7h11a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H3z"/><path d="m16 10 5-3v10l-5-3"/><circle cx="8" cy="12" r="2"/></svg></span>
+          <span class="zlbl" id="lblCameras">Cameras</span>
+        </button>
+
         <button id="btnLive" class="zbtn mod-only hidden" type="button">
           <span class="zico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="2.2" fill="currentColor"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.6 4.6a10.5 10.5 0 0 0 0 14.8M19.4 4.6a10.5 10.5 0 0 1 0 14.8"/></svg></span>
           <span class="zlbl" id="lblLive" data-i18n="z_live">Go Live</span>
@@ -996,6 +1015,22 @@
     </div>
   </div>
 
+  <!-- v2.6 IP cameras: host / co-host monitor -->
+  <div id="modalCameras" class="modal hidden">
+    <div class="modal-card lg">
+      <div class="modal-head">
+        <h3 id="camModalTitle">Cameras</h3>
+        <button class="icon-close" id="btnCamClose" type="button">✕</button>
+      </div>
+      <div id="camGrid" class="cam-grid"></div>
+      <p class="muted" id="camModalNote" style="font-size:.85rem;"></p>
+      <div class="modal-foot">
+        <button id="btnCamStopShow" class="btn btn-ghost btn-sm hidden" type="button">Stop showing</button>
+        <button id="btnCamClose2" class="btn btn-primary btn-sm" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Host Admin Login Modal -->
   <div id="modalHostLogin" class="modal hidden">
     <div class="modal-card sm">
@@ -1126,6 +1161,6 @@
   <script src="/static/vbg.js?v=20261129l"></script>
   <script src="/static/wb.js?v=20261129f"></script>
   <script src="/static/hymn_synth.js?v=20261129f"></script>
-  <script src="/static/app.js?v=20261130l"></script>
+  <script src="/static/app.js?v=20261130m"></script>
 </body>
 </html>

@@ -134,6 +134,13 @@ Cloudflare error 1033.
 5. Optional: under **En Vivo y Subidas**, paste the company's YouTube or Facebook stream
    key once, then Go Live from the test room.
 
+## 6b. IP cameras (optional)
+
+Log in as host, open **Live & Uploads**, and in **IP Cameras** add each camera by name and RTSP address
+(e.g. `rtsp://user:password@192.168.1.20:554/stream1`). The camera must be reachable from THIS computer (same
+network). Never open a router port for it. The address stays in `cameras.json` in the data folder; back it up with
+`meetings_db.json`.
+
 ## 7. Updating later
 
 ```bat

@@ -769,3 +769,11 @@ html[data-brand="bh"] .clock-card { background: linear-gradient(135deg, #2b2616,
 .cap-also-list { max-height: 180px; overflow-y: auto; display: grid; grid-template-columns: 1fr 1fr; gap: 2px 10px; padding: 4px 0; }
 .cap-also-list .check-row { font-size: .85rem; }
 @media (max-width: 420px) { .cap-also-list { grid-template-columns: 1fr; } }
+
+/* v2.6 IP cameras */
+.cam-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin: 8px 0; }
+.cam-tile { background: #000; border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; }
+.cam-tile img { width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #111; }
+.cam-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 8px; color: #fff; font-size: .9rem; }
+.cam-add-row { display: grid; grid-template-columns: 1fr 2fr 1fr auto; gap: 8px; margin-top: 10px; }
+@media (max-width: 700px) { .cam-add-row { grid-template-columns: 1fr; } }
