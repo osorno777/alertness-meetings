@@ -8,7 +8,7 @@
   <link id="manifestLink" rel="manifest" href="/manifest.webmanifest?brand=alertness" />
   <link id="iconLink" rel="icon" type="image/png" href="/static/icon-alertness-192.png" />
   <link id="appleIconLink" rel="apple-touch-icon" href="/static/icon-alertness-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261130a" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261130b" />
 </head>
 <body>
   <!-- ==================== WORKPLACE SHELL (HOME / SCHEDULE / RECORDINGS / STREAMING / DOWNLOAD) ==================== -->
@@ -152,6 +152,10 @@
                   <label class="check-row guest-only-field bh-only-field" style="font-size:.9rem;">
                     <input id="chkWantsPresent" type="checkbox" />
                     <span data-i18n="wants_present">Quiero compartir páginas del himnario (pedir permiso al anfitrión)</span>
+                  </label>
+                  <label class="field cap-avail-only hidden" id="fldCapLobby">
+                    <span id="lblCapLobby">Subtítulos en mi idioma / Subtitles in my language</span>
+                    <select id="selCapLobby"></select>
                   </label>
                   <a href="#" id="lnkOtherRoom" class="muted guest-only-field" style="font-size:.85rem;" data-i18n="other_room">¿Te dieron otro código de sala?</a>
                   <div id="lobbyError" class="error-banner hidden"></div>
@@ -553,6 +557,7 @@
     <!-- Main Video Stage + Collapsible Side Drawer -->
     <div class="call-main">
       <div id="stageWrap" class="stage-wrap gallery-mode">
+        <div id="captionBar" class="caption-bar hidden" aria-live="polite"></div>
         <!-- Zoom-style Centered Top Scrolling Video Strip (Presenter + Participants) -->
         <div id="filmstripBar" class="filmstrip-bar">
           <button id="btnStripLeft" class="strip-nav hidden" type="button" title="Scroll Left">◀</button>
@@ -771,6 +776,11 @@
           <span id="badgeChat" class="zbadge alert hidden">0</span>
         </button>
 
+        <button id="btnCaptions" class="zbtn cap-avail-only hidden" type="button">
+          <span class="zico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M10.5 10.2a2.3 2.3 0 1 0 0 3.6M17 10.2a2.3 2.3 0 1 0 0 3.6"/></svg></span>
+          <span class="zlbl" id="lblCaptions">Subtítulos</span>
+        </button>
+
         <button id="btnHandBar" class="zbtn" type="button">
           <span class="zico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 11V6a1.5 1.5 0 0 0-3 0v4M15 10V4.5a1.5 1.5 0 0 0-3 0V10M12 10V5.5a1.5 1.5 0 0 0-3 0V12M9 12V8.5a1.5 1.5 0 0 0-3 0V14c0 4.4 3.1 7.5 7 7.5 3.6 0 6.5-2.7 6.5-6.5v-4a1.5 1.5 0 0 0-3 0"/></svg></span>
           <span class="zlbl" id="lblHandBar" data-i18n="z_hand">Raise Hand</span>
@@ -811,7 +821,7 @@
           <span class="zlbl" id="lblPauseRec" data-i18n="z_pause">Pause</span>
         </button>
 
-        <button id="btnLive" class="zbtn host-only hidden" type="button">
+        <button id="btnLive" class="zbtn mod-only hidden" type="button">
           <span class="zico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="2.2" fill="currentColor"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.6 4.6a10.5 10.5 0 0 0 0 14.8M19.4 4.6a10.5 10.5 0 0 1 0 14.8"/></svg></span>
           <span class="zlbl" id="lblLive" data-i18n="z_live">Go Live</span>
         </button>
@@ -893,7 +903,18 @@
 
     <div id="popLeave" class="popover leave-pop hidden">
       <button id="btnEndForAll" class="btn btn-danger" style="width:100%;" type="button" data-i18n="end_for_all">End Meeting for All</button>
+      <div id="leaveHandover" class="hidden" style="margin-top:10px;">
+        <label class="field" style="margin:0;"><span id="lblHandTo">Pasar anfitrión a</span><select id="selHandTo"></select></label>
+        <button id="btnLeaveHandover" class="btn btn-primary" style="width:100%;margin-top:6px;" type="button">Salir y pasar anfitrión</button>
+      </div>
       <button id="btnLeaveOnly" class="btn btn-secondary" style="width:100%;margin-top:8px;" type="button" data-i18n="leave_meeting">Leave Meeting</button>
+    </div>
+
+    <div id="popCaptions" class="popover cap-pop hidden">
+      <div class="pop-title" id="capPopTitle">Subtítulos</div>
+      <label class="field" style="margin:0 0 8px;"><span id="lblCapRead">Leer subtítulos en</span><select id="selCapRead"></select></label>
+      <label class="field" style="margin:0 0 6px;"><span id="lblCapSpeak">Yo hablo</span><select id="selCapSpeak"></select></label>
+      <small class="muted" id="capPopNote"></small>
     </div>
   </div>
 
@@ -925,7 +946,7 @@
       </div>
       <p class="muted" data-i18n="live_modal_sub">Choose where to stream live and/or record. A voice announcement informs participants automatically when connected.</p>
       <div id="liveDestList" class="live-dest-list"></div>
-      <details class="custom-dest-details" open>
+      <details id="liveExtraDetails" class="custom-dest-details" open>
         <summary data-i18n="live_extra_sites">➕ Add / Configure up to 3 extra YouTube, Facebook, or iVoox sites</summary>
         <div id="liveExtraSlots" class="custom-dest-editor" style="margin-top:8px;"></div>
         <div class="btn-row" style="margin-top:8px;">
@@ -934,6 +955,7 @@
       </details>
       <div id="liveModalStatus" class="muted" style="margin-top:8px;"></div>
       <div class="modal-foot">
+        <button id="btnCloseLiveModal" class="btn btn-ghost" type="button" data-close-modal="modalLive">Cerrar</button>
         <button id="btnStopLiveStream" class="btn btn-danger hidden" type="button" data-i18n="stop_live">Stop Live &amp; Recording</button>
         <button id="btnStartLiveStream" class="btn btn-primary" type="button" data-i18n="start_live">Start Broadcast / Recording</button>
       </div>
@@ -1089,6 +1111,6 @@
   <script src="/static/vbg.js?v=20261129l"></script>
   <script src="/static/wb.js?v=20261129f"></script>
   <script src="/static/hymn_synth.js?v=20261129f"></script>
-  <script src="/static/app.js?v=20261130d"></script>
+  <script src="/static/app.js?v=20261130e"></script>
 </body>
 </html>

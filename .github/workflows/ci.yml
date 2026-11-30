@@ -30,6 +30,7 @@ jobs:
           python tests/test_review3.py
           python tests/test_one_room.py
           python tests/test_ab1554.py
+          python tests/test_v24.py
       - name: Headless page load (0 errors, every app.js element id present)
         run: |
           pip install playwright
@@ -37,6 +38,7 @@ jobs:
           python tests/test_page_load.py
           python tests/test_back_button.py
           python tests/test_voice_note.py
+          python tests/test_captions_browser.py
       - name: Virtual background engine under the CSP (MediaPipe Tasks from jsDelivr, fake camera; advisory - needs the CDNs)
         continue-on-error: true
         timeout-minutes: 6

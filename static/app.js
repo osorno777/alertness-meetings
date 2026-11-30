@@ -285,6 +285,12 @@
     liveWs: null,
     liveRecorder: null,
     liveActive: false,
+    modToken: null,        // host + co-hosts: go live / upload recordings without the host login
+    capTicket: null,       // authorises this person's own subtitle audio
+    captions: { available: false, active: false, langs: [] },
+    capRead: "",           // subtitle language I read ("" = off)
+    capSpeak: "",          // language I speak ("" = detect)
+    capLines: [],
     integrationsCache: null,
     // Composite canvas loop (shared by recording & live stream)
     compCanvas: null,
@@ -1297,6 +1303,9 @@
         state.canPresent = Boolean(msg.canPresent || msg.isHost || msg.isCoHost);
         state.hostToken = msg.hostToken || null;
         state.presenterToken = msg.presenterToken || null;
+        state.modToken = msg.modToken || null;
+        state.capTicket = msg.capTicket || null;
+        if (msg.captions) state.captions = msg.captions;
         state.slides = Array.isArray(msg.slides) ? msg.slides : [];
         state.activeSlide = msg.activeSlide || null;
         state.textOverlay = msg.textOverlay || null;
@@ -1313,7 +1322,9 @@
           const recDefaults = state.brand === "bh" ? ["Bautistas Históricos — iVoox", "Disco local"] : ["Local Disk"];
           setTimeout(() => startRecording({ publishIvoox: state.brand === "bh", destLabels: recDefaults }), 800);
         }
-        if (state.openLiveAfterJoin && state.isHost) {
+        sendWs({ type: "caption_prefs", read: state.capRead, speak: state.capSpeak });
+        capUpdateUI();
+        if (state.openLiveAfterJoin && isModerator()) {
           state.openLiveAfterJoin = false;
           setTimeout(() => openLiveDestinationsModal(), 400);
         }
@@ -1524,6 +1535,8 @@
         state.isCoHost = Boolean(msg.isCoHost);
         if (msg.canPresent !== undefined) state.canPresent = Boolean(msg.canPresent || isModerator());
         if (msg.hostToken) state.hostToken = msg.hostToken;
+        if (msg.modToken) state.modToken = msg.modToken;
+        if (!msg.isHost && !msg.isCoHost) state.modToken = null;
         if (msg.presenterToken) state.presenterToken = msg.presenterToken;
         if (Array.isArray(msg.slides)) { state.slides = msg.slides; renderSlideDeck(); }
         updateHostUI();
@@ -1541,6 +1554,26 @@
         state.hostToken = msg.hostToken;
         updateHostUI();
         toast(state.brand === "bh" ? "Ahora eres el anfitrión." : "You are now the host.");
+        break;
+
+      case "mod_token":
+        state.modToken = msg.modToken || null;
+        break;
+
+      case "captions_state": {
+        const was = Boolean(state.captions && state.captions.active);
+        state.captions = msg.captions || { available: false, active: false, langs: [] };
+        if (!was && state.captions.active) {
+          toast(state.brand === "bh" || state.capRead === "es"
+            ? "💬 Subtítulos automáticos activos: lo que se dice se transcribe (Cloudflare)."
+            : "💬 Live subtitles are on: what is said is transcribed automatically (Cloudflare).", 6000);
+        }
+        capUpdateUI();
+        break;
+      }
+
+      case "caption":
+        capShow(msg);
         break;
 
       case "kicked":
@@ -1949,7 +1982,7 @@
           ${mod && !isMe ? `<button class="btn btn-ghost btn-xs" data-p-vid="${escapeHtml(p.peerId)}" title="${p.videoOff ? (es ? "Activar cámara" : "Start Video") : (es ? "Apagar cámara" : "Stop Video")}">${p.videoOff ? "📷✓" : "📷✕"}</button>` : ""}
           ${mod && !isMe && !p.isHost && !p.isCoHost ? `<button class="btn ${p.wantsPresent && !p.canPresent ? "btn-primary" : "btn-ghost"} btn-xs" data-p-pres="${escapeHtml(p.peerId)}" data-cur-pres="${p.canPresent ? "1" : "0"}" title="${p.canPresent ? (es ? "Quitar permiso de presentador" : "Revoke Presenter") : (es ? "Autorizar para presentar slides/sonido" : "Allow Slides/Sound")}">${p.canPresent ? (es ? "🎞️ Quitar himnario" : "🎞️ Stop presenting") : (es ? "🎞️ Permitir himnario" : "🎞️ Allow presenting")}</button>` : ""}
           ${mod && p.handRaised ? `<button class="btn btn-ghost btn-xs" data-p-lower="${escapeHtml(p.peerId)}" title="${es ? "Bajar mano" : "Lower Hand"}">✋↓</button>` : ""}
-          ${state.isHost && !isMe ? `<button class="btn btn-ghost btn-xs" data-p-cohost="${escapeHtml(p.peerId)}" data-cur-cohost="${p.isCoHost ? "1" : "0"}" title="${p.isCoHost ? (es ? "Quitar Coanfitrión" : "Remove Co-Host") : (es ? "Hacer Coanfitrión" : "Make Co-Host")}">${p.isCoHost ? "☆✕" : "☆+"}</button>` : ""}
+          ${mod && !isMe && !p.isHost ? `<button class="btn btn-ghost btn-xs" data-p-cohost="${escapeHtml(p.peerId)}" data-cur-cohost="${p.isCoHost ? "1" : "0"}" title="${p.isCoHost ? (es ? "Quitar Coanfitrión" : "Remove Co-Host") : (es ? "Hacer Coanfitrión" : "Make Co-Host")}">${p.isCoHost ? "☆✕" : "☆+"}</button>` : ""}
           ${state.isHost && !isMe ? `<button class="btn btn-ghost btn-xs" data-p-makehost="${escapeHtml(p.peerId)}" title="${es ? "Transferir Anfitrión" : "Make Host"}">👑</button>` : ""}
           ${mod && !isMe && !p.isHost ? `<button class="btn btn-danger btn-xs" data-p-kick="${escapeHtml(p.peerId)}" title="${es ? "Retirar" : "Remove"}">✕</button>` : ""}
         </div>
@@ -2117,6 +2150,7 @@
     $("badgeRec").classList.toggle("hidden", !state.recActive);
 
     $("btnLive").classList.toggle("recording", state.liveActive);
+    $("lblLive").textContent = state.liveActive ? (state.brand === "bh" ? "Detener En Vivo" : "Stop Live") : tr("z_live");
     $("btnStopLiveStream").classList.toggle("hidden", !(state.liveActive || state.recActive));
     $("btnStartLiveStream").classList.toggle("hidden", state.liveActive && state.recActive);
     if ($("btnHandBar")) {
@@ -2399,7 +2433,12 @@
     if (publishIvoox) fd.append("publishIvoox", "1");
     fd.append("file", blob, "recording.webm");
     try {
-      const r = await fetch("/api/recordings", { method: "POST", body: fd });
+      const hdrs = {};
+      if (state.room && (state.modToken || state.hostToken)) {
+        hdrs["X-Room-Code"] = state.room.code;
+        hdrs["X-Mod-Token"] = state.modToken || state.hostToken;
+      }
+      const r = await fetch("/api/recordings", { method: "POST", body: fd, headers: hdrs });
       if (r.ok) toast(state.brand === "bh" ? "✅ Grabación guardada en pestaña Grabaciones (MP4 + MP3)." : "✅ Saved in Recordings tab (MP4 + MP3).", 4500);
     } catch (_) {
       const a = document.createElement("a");
@@ -2407,6 +2446,192 @@
       a.download = `recording-${Date.now()}.webm`;
       a.click();
     }
+  }
+
+  // ==================== LIVE SUBTITLES + TRANSLATION (v2.4, John 30 Nov) ====================
+  // Each person reads subtitles in their own language; each microphone that is ON sends short spoken phrases
+  // (only while someone in the room has subtitles on). The server transcribes (Whisper) and translates (m2m100).
+  const CAP_LANGS = [
+    ["en", "English"], ["es", "Español"], ["it", "Italiano"], ["pt", "Português"], ["fr", "Français"],
+    ["bn", "বাংলা (Bengali)"], ["hi", "हिन्दी (Hindi)"], ["ur", "اردو (Urdu)"], ["ml", "മലയാളം (Malayalam)"],
+    ["ko", "한국어 (Korean)"], ["yo", "Yorùbá"], ["sw", "Kiswahili"], ["ln", "Lingála"], ["am", "አማርኛ (Amharic)"], ["af", "Afrikaans"], ["id", "Bahasa Indonesia"], ["vi", "Tiếng Việt (Vietnamese)"],
+  ];
+  const cap = { timer: null, ctx: null, an: null, buf: null, ms: null, track: null, srcId: "", rec: null, recStart: 0,
+                lastVoice: 0, voicedMs: 0, floor: 0.01, inFlight: 0, pausedUntil: 0 };
+
+  function capStore(k, v) { try { localStorage.setItem(k, v); } catch (_) {} }
+  function capLoad(k) { try { return localStorage.getItem(k) || ""; } catch (_) { return ""; } }
+
+  function capFillSelects() {
+    const es = state.brand === "bh" || navigator.language.startsWith("es");
+    const opts = CAP_LANGS.map(([c, n]) => `<option value="${c}">${n}</option>`).join("");
+    $("selCapLobby").innerHTML = `<option value="">${es ? "Sin subtítulos" : "No subtitles"}</option>` + opts;
+    $("selCapRead").innerHTML = `<option value="">${es ? "Sin subtítulos" : "Off"}</option>` + opts;
+    $("selCapSpeak").innerHTML = `<option value="">${es ? "Detectar solo (ES / EN / IT…)" : "Detect automatically (ES / EN / IT…)"}</option>` + opts;
+    $("selCapLobby").value = state.capRead;
+    $("selCapRead").value = state.capRead;
+    $("selCapSpeak").value = state.capSpeak;
+    $("lblCapLobby").textContent = es ? "Subtítulos en mi idioma" : "Subtitles in my language";
+    $("capPopTitle").textContent = es ? "Subtítulos" : "Subtitles";
+    $("lblCapRead").textContent = es ? "Leer subtítulos en" : "Read subtitles in";
+    $("lblCapSpeak").textContent = es ? "Yo hablo" : "I speak";
+    $("lblCaptions").textContent = es ? "Subtítulos" : "Subtitles";
+    $("capPopNote").textContent = es
+      ? "Traducción automática: puede tener errores. Con tu micrófono abierto, lo que dices se transcribe para los demás."
+      : "Automatic translation: it can make mistakes. With your microphone on, what you say is transcribed for others.";
+  }
+
+  function capSetPrefs(read, speak) {
+    if (read !== undefined) { state.capRead = read; capStore("capRead", read); }
+    if (speak !== undefined) { state.capSpeak = speak; capStore("capSpeak", speak); }
+    if (state.room) sendWs({ type: "caption_prefs", read: state.capRead, speak: state.capSpeak });
+    capFillSelects();
+    capUpdateUI();
+  }
+
+  function capUpdateUI() {
+    const avail = Boolean(state.captions && state.captions.available) || Boolean(state.capsAvailable);
+    document.querySelectorAll(".cap-avail-only").forEach((el) => el.classList.toggle("hidden", !avail));
+    $("btnCaptions").classList.toggle("cap-on", Boolean(state.capRead));
+    if (!state.capRead) { state.capLines = []; capRender(); }
+  }
+
+  function capShow(msg) {
+    if (!state.capRead) return;
+    const same = msg.lang && msg.lang === state.capRead;
+    const txt = same ? msg.text : ((msg.tr && msg.tr[state.capRead]) || msg.text);
+    const tag = (!same && !(msg.tr && msg.tr[state.capRead]) && msg.lang) ? msg.lang.toUpperCase() : "";
+    state.capLines.push({ name: msg.name || "", text: txt, tag, at: Date.now() });
+    state.capLines = state.capLines.slice(-2);
+    capRender();
+    setTimeout(capRender, 9500);
+  }
+
+  function capRender() {
+    const bar = $("captionBar");
+    if (!bar) return;
+    const now = Date.now();
+    state.capLines = state.capLines.filter((l) => now - l.at < 9000);
+    bar.innerHTML = state.capLines.map((l) =>
+      `<div class="caption-line"><b>${escapeHtml(l.name)}:</b>${escapeHtml(l.text)}${l.tag ? `<small>(${escapeHtml(l.tag)})</small>` : ""}</div>`).join("");
+    bar.classList.toggle("hidden", !state.capLines.length);
+  }
+
+  function capMicTrack() {
+    const t = state.localStream && state.localStream.getAudioTracks()[0];
+    return t && t.readyState === "live" ? t : null;
+  }
+
+  function capWanted() {
+    return Boolean(state.room && state.captions && state.captions.active && !state.muted && capMicTrack()
+      && state.capTicket && Date.now() > cap.pausedUntil && typeof MediaRecorder !== "undefined");
+  }
+
+  function capStart() {
+    const t = capMicTrack();
+    if (!t) return;
+    try {
+      cap.track = t.clone();
+      cap.srcId = t.id;
+      cap.ms = new MediaStream([cap.track]);
+      cap.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const src = cap.ctx.createMediaStreamSource(cap.ms);
+      cap.an = cap.ctx.createAnalyser();
+      cap.an.fftSize = 1024;
+      src.connect(cap.an);
+      cap.buf = new Float32Array(cap.an.fftSize);
+      cap.floor = 0.01;
+      cap.timer = setInterval(capTick, 100);
+    } catch (_) { capStop(); }
+  }
+
+  function capStop() {
+    clearInterval(cap.timer);
+    cap.timer = null;
+    if (cap.rec && cap.rec.state !== "inactive") { cap.rec.onstop = null; try { cap.rec.stop(); } catch (_) {} }
+    cap.rec = null;
+    if (cap.track) { try { cap.track.stop(); } catch (_) {} }
+    cap.track = null;
+    if (cap.ctx) { try { cap.ctx.close(); } catch (_) {} }
+    cap.ctx = null; cap.an = null; cap.ms = null; cap.srcId = "";
+  }
+
+  function capSync() {
+    const want = capWanted();
+    const t = capMicTrack();
+    if (cap.timer && (!want || !t || t.id !== cap.srcId)) capStop();  // off, muted, or the microphone changed
+    if (want && !cap.timer) capStart();
+  }
+  setInterval(capSync, 1000);
+
+  function capLevel() {
+    cap.an.getFloatTimeDomainData(cap.buf);
+    let s = 0;
+    for (let i = 0; i < cap.buf.length; i++) s += cap.buf[i] * cap.buf[i];
+    return Math.sqrt(s / cap.buf.length);
+  }
+
+  function capTick() {
+    if (!cap.an) return;
+    if (cap.ctx && cap.ctx.state === "suspended") { try { cap.ctx.resume(); } catch (_) {} }
+    const lvl = capLevel();
+    const now = Date.now();
+    const thr = Math.max(0.012, cap.floor * 3);
+    if (lvl < thr) cap.floor = cap.floor * 0.97 + lvl * 0.03;  // follows the room's background noise
+    const voiced = lvl > thr;
+    if (voiced) {
+      cap.lastVoice = now;
+      if (!cap.rec) capBegin();
+      cap.voicedMs += 100;
+    }
+    if (cap.rec && (now - cap.lastVoice > 800 || now - cap.recStart > 12000)) capEnd();
+  }
+
+  function capMime() {
+    for (const m of ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4", "audio/webm"]) {
+      try { if (MediaRecorder.isTypeSupported(m)) return m; } catch (_) {}
+    }
+    return "";
+  }
+
+  function capBegin() {
+    try {
+      const mime = capMime();
+      const rec = new MediaRecorder(cap.ms, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : undefined);
+      const parts = [];
+      rec.ondataavailable = (e) => { if (e.data && e.data.size) parts.push(e.data); };
+      rec.onstop = () => {
+        if ((rec._voiced || 0) >= 400 && parts.length) capSend(new Blob(parts, { type: rec.mimeType || mime || "audio/webm" }));
+      };
+      cap.rec = rec;
+      cap.recStart = Date.now();
+      cap.voicedMs = 0;
+      rec.start();
+    } catch (_) { cap.rec = null; }
+  }
+
+  function capEnd() {
+    const rec = cap.rec;
+    cap.rec = null;
+    if (rec) rec._voiced = cap.voicedMs;  // counted now: the next phrase may start before this one's onstop runs
+    cap.voicedMs = 0;
+    if (rec && rec.state !== "inactive") { try { rec.stop(); } catch (_) {} }
+  }
+
+  async function capSend(blob) {
+    if (!state.room || !state.capTicket || cap.inFlight >= 2 || blob.size > 600 * 1024) return;
+    cap.inFlight += 1;
+    try {
+      const r = await fetch(`/api/rooms/${encodeURIComponent(state.room.code)}/caption`, {
+        method: "POST", body: blob,
+        headers: { "X-Peer-Id": state.myPeerId, "X-Cap-Ticket": state.capTicket, "Content-Type": blob.type || "application/octet-stream" },
+      });
+      if (r.status === 429) {
+        const d = await r.json().catch(() => ({}));
+        if (d.status === "daily_cap") cap.pausedUntil = Date.now() + 15 * 60 * 1000;
+      }
+    } catch (_) {
+    } finally { cap.inFlight -= 1; }
   }
 
   // ==================== GO LIVE & RECORDING DESTINATIONS (BH / ALERTNESS + 3 CUSTOM SITES) ====================
@@ -2420,8 +2645,28 @@
     { id: "pistolero_youtube", kind: "youtube", name_es: "El Mundo del Pistolero de Reñaca — YouTube", name_en: "El Mundo del Pistolero de Reñaca — YouTube", url: "https://www.youtube.com/@DrJohnCobin", default_brands: [] },
   ];
 
+  async function loadLiveView() {
+    // a co-host (or a host without the login) sees the saved channels and whether a key is saved, never a key
+    if (!state.room || !(state.modToken || state.hostToken)) return null;
+    try {
+      const r = await fetch(`/api/rooms/${encodeURIComponent(state.room.code)}/live_view`,
+        { headers: { "X-Mod-Token": state.modToken || state.hostToken } });
+      return r.ok ? await r.json() : null;
+    } catch (_) { return null; }
+  }
+
+  async function onLiveButton() {
+    if (state.liveActive) {
+      const es = state.brand === "bh";
+      if (confirm(es ? "¿Detener la transmisión en vivo?" : "Stop the live stream?")) stopLiveBroadcast();
+      return;
+    }
+    openLiveDestinationsModal();
+  }
+
   async function openLiveDestinationsModal() {
-    const cfg = await loadIntegrations();
+    const cfg = state.hostAuthed ? await loadIntegrations() : await loadLiveView();
+    $("liveExtraDetails").classList.toggle("hidden", !state.hostAuthed);  // saving channels needs the host login
     const presets = (cfg && cfg.presets && cfg.presets.length) ? cfg.presets : FALLBACK_PRESETS;
     const customs = (cfg && cfg.custom_destinations) ? cfg.custom_destinations : [];
     const es = state.brand === "bh";
@@ -2470,7 +2715,7 @@
   }
 
   function startLiveBroadcast() {
-    if (!state.isHost || !state.room) return;
+    if (!isModerator() || !state.room) return;
     const chks = [...document.querySelectorAll("#liveDestList .live-dest-chk:checked")];
     if (!chks.length) {
       $("liveModalStatus").textContent = state.brand === "bh" ? "Marca al menos un destino." : "Select at least one destination.";
@@ -2504,7 +2749,7 @@
     lws.onopen = () => {
       lws.send(JSON.stringify({
         room: state.room.code,
-        hostToken: state.hostToken,
+        hostToken: state.hostToken || state.modToken,
         destinations,
         overrideKeys,
       }));
@@ -2898,6 +3143,12 @@
     clearTimeout(waitRetryTimer);
     if (state.recActive) stopRecording();
     if (state.liveActive) stopLiveBroadcast();
+    capStop();
+    state.capLines = [];
+    state.modToken = null;
+    state.capTicket = null;
+    state.captions = { available: state.captions.available, active: false, langs: [] };
+    capRender();
     if (state.sharing && state.screenStream) {
       state.screenStream.getTracks().forEach((t) => t.stop());
       state.screenStream = null;
@@ -3395,8 +3646,16 @@
     $("btnPresent").addEventListener("click", openPresentModal);
     $("btnRecord").addEventListener("click", () => state.recActive ? stopRecording() : startRecording());
     $("btnPauseRec").addEventListener("click", pauseResumeRecording);
-    $("btnLive").addEventListener("click", openLiveDestinationsModal);
+    $("btnLive").addEventListener("click", onLiveButton);
     $("btnStartLiveStream").addEventListener("click", startLiveBroadcast);
+    state.capRead = CAP_LANGS.some(([c]) => c === capLoad("capRead")) ? capLoad("capRead") : "";
+    state.capSpeak = CAP_LANGS.some(([c]) => c === capLoad("capSpeak")) ? capLoad("capSpeak") : "";
+    capFillSelects();
+    $("selCapLobby").addEventListener("change", (e) => capSetPrefs(e.target.value, undefined));
+    $("selCapRead").addEventListener("change", (e) => capSetPrefs(e.target.value, undefined));
+    $("selCapSpeak").addEventListener("change", (e) => capSetPrefs(undefined, e.target.value));
+    $("btnCaptions").addEventListener("click", () => { capFillSelects(); togglePopover("popCaptions"); });
+    fetch("/api/health").then((r) => r.json()).then((h) => { state.capsAvailable = Boolean(h.captions); capUpdateUI(); }).catch(() => {});
     $("btnStopLiveStream").addEventListener("click", () => {
       if (state.liveActive) stopLiveBroadcast();
       if (state.recActive) stopRecording();
@@ -3469,8 +3728,22 @@
     $("inpRename").addEventListener("keydown", (e) => { if (e.key === "Enter") confirmRename(); });
 
     $("btnLeave").addEventListener("click", () => {
-      if (state.isHost) togglePopover("popLeave");
-      else teardownCall(true);
+      if (!isModerator()) { teardownCall(true); return; }
+      const others = [...state.peers.values()].filter((p) => p.peerId !== state.myPeerId);
+      const es = state.brand === "bh";
+      $("leaveHandover").classList.toggle("hidden", !(state.isHost && others.length));
+      if (state.isHost && others.length) {
+        others.sort((a, b) => Number(Boolean(b.isCoHost)) - Number(Boolean(a.isCoHost)));
+        $("selHandTo").innerHTML = others.map((p) => `<option value="${escapeHtml(p.peerId)}">${escapeHtml(p.name)}${p.isCoHost ? " (☆)" : ""}</option>`).join("");
+        $("lblHandTo").textContent = es ? "Pasar anfitrión a" : "Make host";
+        $("btnLeaveHandover").textContent = es ? "Salir y pasar anfitrión" : "Leave and hand over host";
+      }
+      togglePopover("popLeave");
+    });
+    $("btnLeaveHandover").addEventListener("click", () => {
+      const tid = $("selHandTo").value;
+      if (tid && state.isHost) sendWs({ type: "make_host", peerId: tid });
+      teardownCall(true);
     });
     $("btnLeaveOnly").addEventListener("click", () => teardownCall(true));
     $("btnEndForAll").addEventListener("click", () => { sendWs({ type: "host_end" }); teardownCall(false); });

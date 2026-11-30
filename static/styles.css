@@ -707,3 +707,52 @@ html[data-brand="bh"] .clock-card { background: linear-gradient(135deg, #2b2616,
 /* "asks to present" marker in the participants list (John 29 Nov: hymnal-page helpers ask, hosts approve) */
 .badge-warn { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 10px; font-size: .75rem;
   background: rgba(234, 179, 8, .18); color: #facc15; border: 1px solid rgba(234, 179, 8, .45); white-space: nowrap; }
+
+/* Phone call top bar (John 30 Nov, Pamela's phone: title, share pill, REC notice and Rename overlapped).
+   Two tidy rows: title + badges, then the share pill on its own line; long texts end in "..." instead of wrapping. */
+@media (max-width: 700px) {
+  .call-topbar { flex-wrap: wrap; row-gap: 4px; padding: 5px 8px; gap: 6px; }
+  .call-top-left { flex: 1 1 0; min-width: 0; gap: 7px; }
+  .call-meta { min-width: 0; }
+  .call-title-row { flex-wrap: nowrap; min-width: 0; gap: 5px; }
+  .call-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .call-sub-row { flex-wrap: nowrap; white-space: nowrap; overflow: hidden; min-width: 0; gap: 5px; }
+  #callMyNameLabel, #callTimer + span { display: none; }
+  .code-pill { font-size: .7rem; padding: 2px 6px; }
+  #callBrandLabel, #callBrandLabel + span { display: none; }
+  .call-top-right .shield-ok, #btnCallDownloadApp, #btnFullscreen { display: none; }
+  .status-pill { white-space: nowrap; }
+  .code-pill { white-space: nowrap; flex: 0 0 auto; }
+  .call-title { flex: 1 1 auto; }
+  #badgeLocked, #badgeWaitingOn { display: none !important; }
+  .call-top-right { display: contents; }
+  .call-top-right .view-toggle { order: 2; margin-left: auto; }
+  #badgeRec, #badgeLive { order: 2; }
+  #badgeRecNotice { order: 4; flex: 1 1 100%; text-align: center; overflow: hidden; text-overflow: ellipsis; }
+  .vt-btn { padding: 3px 7px; }
+  .top-share-pill { order: 3; flex: 1 1 100%; min-width: 0; justify-content: center; white-space: nowrap; padding: 3px 8px; }
+  #screenShareBannerText { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+}
+
+/* v2.4 (30 Nov): every window keeps its title + close button and its action buttons in view while it scrolls */
+.modal-card > .modal-head { position: sticky; top: -20px; z-index: 3; margin: -20px -20px 12px; padding: 16px 20px 10px;
+  background: var(--surface); border-bottom: 1px solid var(--border); }
+.modal-card > .modal-foot { position: sticky; bottom: -20px; z-index: 3; margin: 16px -20px -20px; padding: 12px 20px 16px;
+  background: var(--surface); border-top: 1px solid var(--border); flex-wrap: wrap; }
+
+/* Live subtitles */
+.stage-wrap { position: relative; }
+.caption-bar { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 30;
+  width: min(92%, 980px); display: flex; flex-direction: column; gap: 4px; pointer-events: none; }
+.caption-line { background: rgba(0,0,0,.78); color: #fff; border-radius: 8px; padding: 6px 12px; font-size: 1.12rem;
+  line-height: 1.35; text-align: center; text-shadow: 0 1px 2px #000; }
+.caption-line b { color: #fcd34d; font-weight: 700; margin-right: 6px; }
+.caption-line small { color: #cbd5e1; font-size: .75rem; margin-left: 6px; }
+.cap-pop { min-width: 260px; }
+.cap-pop select, #fldCapLobby select, #selHandTo { width: 100%; }
+#btnCaptions.cap-on { background: rgba(45,140,255,.22); color: #93c5fd; }
+#btnLive.recording .zlbl { color: #fca5a5; font-weight: 700; }
+@media (max-width: 700px) {
+  .caption-line { font-size: .98rem; padding: 5px 9px; }
+  .caption-bar { bottom: 8px; width: 96%; }
+}

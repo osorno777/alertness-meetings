@@ -11,6 +11,7 @@ Reuniones Bautistas Históricos / Alertness Meetings — v2.0 (Zoom-Class WebRTC
 from __future__ import annotations
 
 import asyncio
+import base64
 import datetime
 import hashlib
 import hmac
@@ -23,6 +24,7 @@ import secrets
 import shutil
 import socket
 import ssl
+import subprocess
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -653,6 +655,146 @@ def turn_release(peer: "Peer | None") -> None:
     task.add_done_callback(_TURN_TASKS.discard)
 
 
+# --- Live subtitles (Cloudflare Workers AI) ----------------------------------------------------------------------
+CAPTION_LANGS = ("en", "es", "it", "pt", "fr", "bn", "hi", "ur", "ml", "ko", "yo", "sw", "ln", "am", "af", "id", "vi")
+AI_ACCOUNT_ID = (MP.read_dotenv_val("MEETINGS_AI_ACCOUNT_ID") or MP.read_dotenv_val("CLOUDFLARE_ACCOUNT_ID") or "").strip()
+AI_TOKEN = (MP.read_dotenv_val("MEETINGS_AI_TOKEN") or "").strip()
+AI_API_BASE = (MP.read_dotenv_val("MEETINGS_AI_API_BASE") or "https://api.cloudflare.com/client/v4").strip().rstrip("/")
+AI_STT_MODEL = (MP.read_dotenv_val("MEETINGS_AI_STT_MODEL") or "@cf/openai/whisper-large-v3-turbo").strip()
+AI_MT_MODEL = (MP.read_dotenv_val("MEETINGS_AI_MT_MODEL") or "@cf/meta/m2m100-1.2b").strip()
+CAPTION_DAILY_MAX_MIN = _int_env("MEETINGS_CAPTION_DAILY_MAX_MIN", 240)  # all rooms together; 0 = subtitles off
+CAPTION_MAX_BYTES = 600 * 1024     # one spoken phrase (<= 15 s) as compressed audio
+CAPTION_MAX_SEC = 16.0
+CAPTION_PER_SEC = 1.0 / 2.0        # audio posts per person: one every 2 s on average ...
+CAPTION_BURST = 4.0                # ... after a burst of 4
+_CAP_DAY: dict[str, Any] = {"day": "", "sec": 0.0, "warned": False}
+_CAP_SEM = asyncio.Semaphore(3)    # at most 3 phrases with Cloudflare at once
+_CAP_FAIL: dict[str, float] = {"until": 0.0}
+# Whisper's well-known inventions on silence or music (never shown)
+_CAP_JUNK = re.compile(r"^\W*(thank(s| you)( for watching)?|gracias( por ver)?|subt[ií]tulos? (realizados|por)|amara\.org|"
+                       r"\.\.\.|you|bye|ciao|grazie)\W*$", re.I)
+
+
+def captions_available() -> bool:
+    return bool(AI_ACCOUNT_ID and AI_TOKEN and CAPTION_DAILY_MAX_MIN > 0)
+
+
+def _cap_lang(v: Any) -> str:
+    s = str(v or "").strip().lower()[:5]
+    return s if s in CAPTION_LANGS else ""
+
+
+def captions_state(room: "Room") -> dict[str, Any]:
+    langs = sorted({p.cap_read for p in room.peers.values() if p.cap_read})
+    return {"available": captions_available(), "active": captions_available() and bool(langs), "langs": langs}
+
+
+async def _ai_run(model: str, payload: dict[str, Any], timeout: float) -> dict[str, Any] | None:
+    """One Workers AI call; None on any failure (the token is never logged)."""
+    url = f"{AI_API_BASE}/accounts/{AI_ACCOUNT_ID}/ai/run/{model}"
+    try:
+        import aiohttp as _ah
+        async with _ah.ClientSession(timeout=_ah.ClientTimeout(total=timeout)) as s:
+            async with s.post(url, json=payload, headers={"Authorization": f"Bearer {AI_TOKEN}", **TURN_UA}) as r:
+                if r.status != 200:
+                    print(f"[meetings] subtitles: {model} answered {r.status}", flush=True)
+                    return None
+                d = await r.json(content_type=None)
+        res = d.get("result") if isinstance(d, dict) else None
+        return res if isinstance(res, dict) else None
+    except Exception as exc:
+        print(f"[meetings] subtitles: {model} failed ({type(exc).__name__})", flush=True)
+        return None
+
+
+def _to_wav16k(raw: bytes) -> bytes | None:
+    """Any browser phrase (webm/opus, mp4/aac, ogg) -> 16 kHz mono 16-bit WAV; None if ffmpeg fails."""
+    ff = MP.find_ffmpeg()
+    if not ff:
+        return None
+    try:
+        p = subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-t", str(CAPTION_MAX_SEC),
+                            "-ac", "1", "-ar", "16000", "-f", "wav", "pipe:1"],
+                           input=raw, capture_output=True, timeout=15,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return p.stdout if p.returncode == 0 and len(p.stdout) > 44 else None
+    except Exception:
+        return None
+
+
+async def caption_phrase(room: "Room", peer: "Peer", raw: bytes) -> str:
+    """Transcribe one phrase, translate it into every language someone in the room reads, send it to the readers.
+    Returns a short status for the HTTP answer."""
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    if _CAP_DAY["day"] != today:
+        _CAP_DAY.update(day=today, sec=0.0, warned=False)
+    if _CAP_DAY["sec"] >= CAPTION_DAILY_MAX_MIN * 60:
+        if not _CAP_DAY["warned"]:
+            _CAP_DAY["warned"] = True
+            print(f"[meetings] subtitles daily ceiling reached ({CAPTION_DAILY_MAX_MIN} min); off until 00:00 UTC", flush=True)
+        return "daily_cap"
+    if time.time() < _CAP_FAIL["until"]:
+        return "unavailable"
+    wav = await asyncio.to_thread(_to_wav16k, raw)
+    if not wav:
+        return "bad_audio"
+    secs = (len(wav) - 44) / 32000.0
+    if secs < 0.4:
+        return "too_short"
+    _CAP_DAY["sec"] += secs  # counted before the call: a failing call still cannot loop past the ceiling
+    async with _CAP_SEM:
+        stt_in: dict[str, Any] = {"audio": base64.b64encode(wav).decode("ascii"), "task": "transcribe", "vad_filter": True}
+        if peer.cap_speak:
+            stt_in["language"] = peer.cap_speak
+        res = await _ai_run(AI_STT_MODEL, stt_in, timeout=20)
+        if res is None:
+            _CAP_FAIL["until"] = time.time() + 30
+            return "unavailable"
+        text = re.sub(r"\s+", " ", str(res.get("text") or "")).strip()[:600]
+        info = res.get("transcription_info") if isinstance(res.get("transcription_info"), dict) else {}
+        src = _cap_lang(info.get("language")) or peer.cap_speak or ""
+        if not text or _CAP_JUNK.match(text):
+            return "silence"
+        if peer.gone or room.peers.get(peer.peer_id) is not peer:
+            return "left"
+        targets = sorted({p.cap_read for p in room.peers.values() if p.cap_read and p.cap_read != src})
+        tr: dict[str, str] = {}
+        if src and targets:
+            outs = await asyncio.gather(*[_ai_run(AI_MT_MODEL, {"text": text, "source_lang": src, "target_lang": t}, timeout=15)
+                                          for t in targets])
+            for t, o in zip(targets, outs):
+                if o and isinstance(o.get("translated_text"), str) and o["translated_text"].strip():
+                    tr[t] = o["translated_text"].strip()[:900]
+    msg = {"type": "caption", "peerId": peer.peer_id, "name": peer.name, "lang": src, "text": text, "tr": tr,
+           "at": int(time.time() * 1000)}
+    await asyncio.gather(*[send_json(p.ws, msg) for p in list(room.peers.values()) if p.cap_read], return_exceptions=True)
+    return "ok"
+
+
+async def handle_caption_audio(request: web.Request) -> web.Response:
+    """POST one spoken phrase of the sender's OWN microphone (headers X-Peer-Id + X-Cap-Ticket)."""
+    room = ROOMS.get(clean_code(request.match_info.get("code", "")))
+    peer = room.peers.get(request.headers.get("X-Peer-Id", "")) if room else None
+    tok = request.headers.get("X-Cap-Ticket", "")
+    if not peer or not tok or not secrets.compare_digest(_b(tok), _b(peer.cap_ticket)):
+        return web.json_response({"error": "not_in_room"}, status=403)
+    if not captions_state(room)["active"]:
+        return web.json_response({"error": "captions_off"}, status=409)
+    if peer.muted:
+        return web.json_response({"error": "muted"}, status=409)
+    if peer.cap_bucket is None:
+        peer.cap_bucket = _Bucket(CAPTION_PER_SEC, CAPTION_BURST)
+    if not peer.cap_bucket.take():
+        return web.json_response({"error": "rate_limited"}, status=429)
+    if (request.content_length or 0) > CAPTION_MAX_BYTES:
+        return web.json_response({"error": "too_big"}, status=413)
+    raw = await request.content.read(CAPTION_MAX_BYTES + 1)
+    if len(raw) > CAPTION_MAX_BYTES:
+        return web.json_response({"error": "too_big"}, status=413)
+    status = await caption_phrase(room, peer, raw)
+    return web.json_response({"status": status}, status=429 if status == "daily_cap" else 200)
+
+
 def main_room(brand: str) -> str:
     return MAIN_ROOMS.get(brand, "reunion-aai")
 
@@ -826,6 +968,10 @@ class Peer:
     turn_username: str = ""      # this participant's own TURN credential (revoked when they leave)
     gone: bool = False           # the socket's handler has finished (set first thing in its cleanup)
     addr: str = ""               # rate-limit key of the connection (per-address TURN allowance)
+    cap_read: str = ""           # subtitle language this person reads ("" = subtitles off)
+    cap_speak: str = ""          # language this person speaks ("" = detect it)
+    cap_ticket: str = field(default_factory=lambda: secrets.token_urlsafe(18))  # authorises this person's audio posts
+    cap_bucket: Any = None
 
     def public_info(self, room: Room) -> dict[str, Any]:
         return {
@@ -870,6 +1016,8 @@ class Room:
     wb_strokes: list[dict[str, Any]] = field(default_factory=list)
     host_token: str = field(default_factory=lambda: secrets.token_urlsafe(18))
     presenter_token: str = field(default_factory=lambda: secrets.token_urlsafe(18))
+    # host + co-hosts: go live and upload recordings without the host login (John 30 Nov: co-hosts get every power)
+    mod_token: str = field(default_factory=lambda: secrets.token_urlsafe(18))
     host_id: str | None = None
     cohost_ids: set[str] = field(default_factory=set)
     presenter_ids: set[str] = field(default_factory=set)
@@ -1008,6 +1156,9 @@ async def admit_peer_to_room(room: Room, peer: Peer, make_host: bool = False, ic
         "canPresent": can_pres,
         "hostToken": room.host_token if is_host else None,
         "presenterToken": room.presenter_token if can_pres else None,
+        "modToken": room.mod_token if room.is_moderator(peer.peer_id) else None,
+        "captions": captions_state(room),
+        "capTicket": peer.cap_ticket,
         "peers": existing,
         "chat": room.chat[-100:],
         "whiteboard": room.wb_state(),
@@ -1151,6 +1302,7 @@ async def handle_health(request: web.Request) -> web.Response:
         "httpsUrl": f"https://{LAN_IP}:{HTTPS_PORT}" if ENABLE_LAN_HTTPS else None,
         "authRequired": True,
         "ffmpegReady": bool(MP.find_ffmpeg()),
+        "captions": captions_available(),
         "activeRooms": len(ROOMS),
         "activeParticipants": sum(len(r.peers) for r in ROOMS.values()),
     })
@@ -1182,6 +1334,30 @@ async def _rotate_presenter_token(room: Room) -> None:
     for pid, p in list(room.peers.items()):
         if room.can_present(pid):
             await send_json(p.ws, {"type": "presenter_token", "presenterToken": room.presenter_token})
+
+
+async def _rotate_mod_token(room: Room) -> None:
+    """New moderator token whenever someone stops being host/co-host (removed, left); only the people who still
+    moderate receive it."""
+    room.mod_token = secrets.token_urlsafe(18)
+    for pid, p in list(room.peers.items()):
+        if room.is_moderator(pid):
+            await send_json(p.ws, {"type": "mod_token", "modToken": room.mod_token})
+
+
+def _mod_token_ok(room: Room | None, tok: str) -> bool:
+    """The host token or the moderator token of this room."""
+    if room is None or not tok:
+        return False
+    return secrets.compare_digest(_b(tok), _b(room.host_token)) or secrets.compare_digest(_b(tok), _b(room.mod_token))
+
+
+def _host_or_moderator(request: web.Request) -> bool:
+    """Logged-in host, or a host/co-host of a running room (headers X-Room-Code + X-Mod-Token)."""
+    if is_host_authenticated(request):
+        return True
+    room = ROOMS.get(clean_code(request.headers.get("X-Room-Code", "")))
+    return _mod_token_ok(room, request.headers.get("X-Mod-Token", "").strip())
 
 
 def _presenter_authorized(request: web.Request, room: Room) -> bool:
@@ -1573,6 +1749,19 @@ async def handle_save_integrations(request: web.Request) -> web.Response:
     return web.json_response(MP.public_integrations_view())
 
 
+async def handle_room_live_view(request: web.Request) -> web.Response:
+    room = ROOMS.get(clean_code(request.match_info.get("code", "")))
+    if not _mod_token_ok(room, request.headers.get("X-Mod-Token", "").strip()):
+        raise web.HTTPForbidden(text=json.dumps({"error": "moderator_only"}), content_type="application/json")
+    view = MP.public_integrations_view()
+    keep = ("id", "kind", "name_es", "name_en", "url", "default_brands", "key_set")
+    return web.json_response({
+        "presets": [{k: p.get(k) for k in keep if k in p} for p in view.get("presets", [])],
+        "custom_destinations": [{k: c.get(k) for k in ("id", "platform", "name", "url", "stream_key_set", "stream_key_masked")}
+                                for c in view.get("custom_destinations", [])],
+    })
+
+
 async def handle_list_recordings(request: web.Request) -> web.Response:
     require_host(request)
     db = load_db()
@@ -1635,7 +1824,8 @@ async def _process_recording_bg(rec_id: str, webm_path: Path, publish_ivoox: boo
 
 
 async def handle_upload_recording(request: web.Request) -> web.Response:
-    require_host(request)
+    if not _host_or_moderator(request):
+        require_host(request)
     reader = await request.multipart()
     title, room_code, brand, desc = "Recording", "", "alertness", ""
     publish_ivoox = False
@@ -1832,7 +2022,6 @@ _STREAMING_ROOMS: set[str] = set()
 async def handle_ws_stream(request: web.Request) -> web.WebSocketResponse:
     if not _origin_ok(request):
         raise web.HTTPForbidden(text="cross-site WebSocket refused")
-    cookie_host = is_host_authenticated(request)  # saved stream keys are used only for a logged-in host
     ip = _client_ip(request)
     if _WS_OPEN[ip] >= MAX_WS_PER_IP:
         raise web.HTTPTooManyRequests(text="too many open connections from this address")
@@ -1855,14 +2044,14 @@ async def handle_ws_stream(request: web.Request) -> web.WebSocketResponse:
         code = clean_code(str(cfg_msg.get("room") or ""))
         htok = str(cfg_msg.get("hostToken") or "")
         room = ROOMS.get(code)
-        if not room or not secrets.compare_digest(_b(htok), _b(room.host_token)):
-            await send_json(ws, {"type": "stream_error", "message": "Only the meeting host can live stream."})
+        if not _mod_token_ok(room, htok):
+            await send_json(ws, {"type": "stream_error", "message": "Only the meeting host or a co-host can live stream."})
             return ws
         if room.code in _STREAMING_ROOMS:
             await send_json(ws, {"type": "stream_error", "message": "This meeting is already streaming."})
             return ws
 
-        saved = MP.load_integrations() if cookie_host else {}
+        saved = MP.load_integrations()  # host token or co-host token checked above (John 30 Nov: co-hosts go live too)
         targets: list[tuple[str, str]] = []
         active_names: list[str] = []
         selected_ids = cfg_msg.get("destinations")
@@ -2236,6 +2425,20 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 })
                 await broadcast(current_room, {"type": "peer_state", "peer": peer.public_info(current_room)})
 
+            elif mtype == "caption_prefs":
+                peer = current_room.peers.get(peer_id)
+                if peer:
+                    before = captions_state(current_room)
+                    if "read" in data:
+                        peer.cap_read = _cap_lang(data.get("read"))
+                    if "speak" in data:
+                        peer.cap_speak = _cap_lang(data.get("speak"))
+                    after = captions_state(current_room)
+                    if after != before:
+                        await broadcast(current_room, {"type": "captions_state", "captions": after})
+                    else:
+                        await send_json(ws, {"type": "captions_state", "captions": after})
+
             elif mtype == "rename":
                 target_id = str(data.get("peerId") or peer_id)
                 new_name = str(data.get("name") or "").strip()[:50]
@@ -2324,7 +2527,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     await broadcast(current_room, {"type": "chat", "message": entry})
 
             # --- Role management: Host & Co-Host designation -----------------
-            elif mtype == "make_cohost" and peer_id == current_room.host_id:
+            elif mtype == "make_cohost" and current_room.is_moderator(peer_id):
                 tid = str(data.get("peerId") or "")
                 target = current_room.peers.get(tid)
                 if target and tid != current_room.host_id:
@@ -2332,6 +2535,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     await send_json(target.ws, {
                         "type": "role_changed", "isHost": False, "isCoHost": True, "canPresent": True,
                         "presenterToken": current_room.presenter_token, "slides": current_room.slides,
+                        "modToken": current_room.mod_token,
                         "by": current_room.peers[peer_id].name,
                     })
                     await broadcast(current_room, {"type": "peer_state", "peer": target.public_info(current_room)})
@@ -2418,15 +2622,16 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                         }
                     await broadcast(current_room, {"type": "stage_audio", "audio": current_room.audio_state})
 
-            elif mtype == "remove_cohost" and peer_id == current_room.host_id:
-                current_room.host_capable.discard(str(data.get("peerId") or ""))  # a removed co-host never inherits
+            elif mtype == "remove_cohost" and current_room.is_moderator(peer_id):
                 tid = str(data.get("peerId") or "")
                 target = current_room.peers.get(tid)
-                if target and tid in current_room.cohost_ids:
+                if target and tid in current_room.cohost_ids and tid != peer_id:
+                    current_room.host_capable.discard(tid)  # a removed co-host never inherits
                     current_room.cohost_ids.discard(tid)
                     current_room.presenter_ids.discard(tid)
                     await send_json(target.ws, {"type": "role_changed", "isHost": False, "isCoHost": False, "by": current_room.peers[peer_id].name})
                     await _rotate_presenter_token(current_room)
+                    await _rotate_mod_token(current_room)
                     await send_json(target.ws, {"type": "waiting_queue", "queue": []})
                     await broadcast(current_room, {"type": "peer_state", "peer": target.public_info(current_room)})
                     await broadcast(current_room, {"type": "room_updated", "room": current_room.summary()})
@@ -2442,8 +2647,10 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     # New token per transfer: a later-demoted holder cannot rejoin as host with an old one.
                     # (A logged-in host can always take the room back with reclaim_host.)
                     current_room.host_token = secrets.token_urlsafe(18)
-                    await send_json(target.ws, {"type": "role_changed", "isHost": True, "isCoHost": False, "hostToken": current_room.host_token, "by": me.name})
-                    await send_json(me.ws, {"type": "role_changed", "isHost": False, "isCoHost": True, "by": me.name})
+                    await send_json(target.ws, {"type": "role_changed", "isHost": True, "isCoHost": False, "hostToken": current_room.host_token,
+                                                "modToken": current_room.mod_token, "canPresent": True,
+                                                "presenterToken": current_room.presenter_token, "slides": current_room.slides, "by": me.name})
+                    await send_json(me.ws, {"type": "role_changed", "isHost": False, "isCoHost": True, "modToken": current_room.mod_token, "by": me.name})
                     await broadcast(current_room, {"type": "peer_state", "peer": target.public_info(current_room)})
                     await broadcast(current_room, {"type": "peer_state", "peer": me.public_info(current_room)})
                     await broadcast(current_room, {"type": "room_updated", "room": current_room.summary()})
@@ -2458,9 +2665,12 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     current_room.host_token = secrets.token_urlsafe(18)  # the previous holder's token stops working
                     if old_id and old_id in current_room.peers:
                         current_room.cohost_ids.add(old_id)
-                        await send_json(current_room.peers[old_id].ws, {"type": "role_changed", "isHost": False, "isCoHost": True, "by": me.name})
+                        await send_json(current_room.peers[old_id].ws, {"type": "role_changed", "isHost": False, "isCoHost": True,
+                                                                        "modToken": current_room.mod_token, "by": me.name})
                         await broadcast(current_room, {"type": "peer_state", "peer": current_room.peers[old_id].public_info(current_room)})
-                    await send_json(me.ws, {"type": "role_changed", "isHost": True, "isCoHost": False, "hostToken": current_room.host_token, "by": me.name})
+                    await send_json(me.ws, {"type": "role_changed", "isHost": True, "isCoHost": False, "hostToken": current_room.host_token,
+                                            "modToken": current_room.mod_token, "canPresent": True,
+                                            "presenterToken": current_room.presenter_token, "slides": current_room.slides, "by": me.name})
                     await broadcast(current_room, {"type": "peer_state", "peer": me.public_info(current_room)})
                     await broadcast(current_room, {"type": "room_updated", "room": current_room.summary()})
                     await notify_host_waiting(current_room)
@@ -2700,7 +2910,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                             "y": ly,
                         }, exclude=peer_id)
 
-            elif mtype == "host_end" and peer_id == current_room.host_id:
+            elif mtype == "host_end" and current_room.is_moderator(peer_id):
                 ROOMS.pop(current_room.code, None)  # first: nobody can join or be admitted into a room that is ending
                 for p in list(current_room.peers.values()) + list(current_room.waiting.values()):
                     turn_release(p)
@@ -2731,6 +2941,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
         if current_room is not None:
             current_room.waiting.pop(peer_id, None)
             had_present = current_room.can_present(peer_id) and peer_id in current_room.peers
+            was_mod = current_room.is_moderator(peer_id) and peer_id in current_room.peers
             current_room.cohost_ids.discard(peer_id)
             current_room.presenter_ids.discard(peer_id)
             removed = current_room.peers.pop(peer_id, None)
@@ -2744,12 +2955,20 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     # same pastor reconnected on a new socket) takes the seat back automatically.
                     current_room.host_id = None
                     heir = next((pid for pid in current_room.peers if pid in current_room.host_capable), None)
+                    if not heir:  # John 30 Nov: if the host drops, the first co-host takes the seat
+                        heir = next((pid for pid in current_room.peers if pid in current_room.cohost_ids), None)
                     if heir:
                         current_room.cohost_ids.discard(heir)
                         current_room.host_id = heir
                         current_room.host_token = secrets.token_urlsafe(18)
                         await send_json(current_room.peers[heir].ws, {"type": "role_changed", "isHost": True, "isCoHost": False,
-                                                                     "hostToken": current_room.host_token, "by": ""})
+                                                                     "hostToken": current_room.host_token, "canPresent": True,
+                                                                     "presenterToken": current_room.presenter_token,
+                                                                     "slides": current_room.slides, "by": ""})
+                        await broadcast(current_room, {"type": "peer_state", "peer": current_room.peers[heir].public_info(current_room)})
+                        await notify_host_waiting(current_room)
+                if was_mod and current_room.peers:
+                    await _rotate_mod_token(current_room)  # the one who left can no longer stream or upload
                 if current_room.screen_sharer_id == peer_id:
                     current_room.screen_sharer_id = None
                 if current_room.spotlight_id == peer_id:
@@ -2770,6 +2989,8 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     "type": "peer_left", "peerId": peer_id,
                     "hostId": current_room.host_id, "room": current_room.summary(),
                 })
+                if removed.cap_read and current_room.peers:
+                    await broadcast(current_room, {"type": "captions_state", "captions": captions_state(current_room)})
             else:
                 await notify_host_waiting(current_room)
     return ws
@@ -2859,6 +3080,8 @@ def create_app() -> web.Application:
     app.router.add_post("/api/schedules", handle_save_schedule)
     app.router.add_delete("/api/schedules/{sid}", handle_delete_schedule)
     app.router.add_get("/api/schedules/{sid}/ics", handle_schedule_ics)
+    app.router.add_get("/api/rooms/{code}/live_view", handle_room_live_view)
+    app.router.add_post("/api/rooms/{code}/caption", handle_caption_audio)
     app.router.add_get("/api/integrations", handle_get_integrations)
     app.router.add_post("/api/integrations", handle_save_integrations)
     app.router.add_get("/api/recordings", handle_list_recordings)

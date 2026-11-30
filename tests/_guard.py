@@ -31,3 +31,5 @@ if _reasons:
 # adds it: tests must never mint or revoke real credentials. Every TURN call goes to a closed local port instead
 # (tests that exercise TURN point server.TURN_API_BASE at their own fake Cloudflare).
 os.environ["MEETINGS_TURN_API_BASE"] = "http://127.0.0.1:9"
+# Same for live subtitles (v2.4, 30 Nov): the real Workers AI token will live in the workspace .env; no test may spend it.
+os.environ["MEETINGS_AI_API_BASE"] = "http://127.0.0.1:9"
