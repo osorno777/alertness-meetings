@@ -13,9 +13,14 @@ from test_page_load import start_server
 PW = "ci-page-load-secret-password-2026"
 
 
-def back(pg):
+def back(pg, until=None, secs=6.0):
+    """Press Back, then wait for a condition (not a fixed time: the test flaked on a busy machine)."""
     pg.evaluate("history.back()")
-    pg.wait_for_timeout(700)
+    for _ in range(int(secs / 0.1)):
+        pg.wait_for_timeout(100)
+        if until is None or until():
+            return
+    raise AssertionError("condition not reached after Back")
 
 
 def main() -> None:
@@ -44,20 +49,19 @@ def main() -> None:
 
                 pg.click("#btnPeople")
                 assert pg.locator("#sidePanel").is_visible()
-                back(pg)
-                assert not pg.locator("#sidePanel").is_visible(), "Back must close the participants panel"
+                back(pg, lambda: not pg.locator("#sidePanel").is_visible())
+                pg.wait_for_timeout(500)
                 assert pg.locator("#callView").is_visible() and not dialogs, "Back with a panel open must not leave"
                 print("[PASS] Back closes the open panel and stays in the meeting")
 
-                back(pg)
+                back(pg, lambda: bool(dialogs))
+                pg.wait_for_timeout(300)
                 assert dialogs and "Salir" in dialogs[-1], dialogs
                 assert pg.locator("#callView").is_visible(), "answering No keeps the meeting"
                 print("[PASS] Back with nothing open asks '¿Salir de la reunión?'; No keeps the meeting")
 
                 answer["accept"] = True
-                back(pg)
-                pg.wait_for_timeout(800)
-                assert not pg.locator("#callView").is_visible(), "answering Yes leaves"
+                back(pg, lambda: not pg.locator("#callView").is_visible())
                 print("[PASS] answering Yes leaves the meeting")
                 assert not errs, errs
                 b.close()

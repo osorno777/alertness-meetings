@@ -452,9 +452,10 @@ _TURN_ISSUED_AT: dict[str, float] = {}
 # past the ceiling joins fall back to STUN (direct connection) so a flood of fake joins can never run up a bill.
 def _int_env(key: str, default: int) -> int:
     try:
-        return int(str(MP.read_dotenv_val(key) or default).split("#")[0].strip())
+        v = int(str(MP.read_dotenv_val(key) or default).split("#")[0].strip())
     except ValueError:
         return default
+    return v if v >= 0 else default  # 0 is a deliberate "off"; a negative value is a typo
 
 
 TURN_DAILY_MAX = _int_env("MEETINGS_TURN_DAILY_MAX", 150)
@@ -2016,6 +2017,8 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 await ws.close(code=1009, message=b"message too big")
                 break
             if not bucket.take(1.0 + size / WS_BYTES_PER_TOKEN):
+                if size > WS_BIG_MAX:  # a voice/video note over the allowance: tell the sender instead of silence
+                    await send_json(ws, {"type": "chat_blocked", "reason": "media_rate_limited"})
                 dropped += 1
                 if dropped > 2000:  # sustained flooding: drop the connection
                     await ws.close(code=1008, message=b"rate limit")
