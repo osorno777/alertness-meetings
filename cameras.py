@@ -23,6 +23,8 @@ MAX_RUNNING = 4            # cameras decoded at the same time (each ffmpeg uses 
 MAX_VIEWERS = 12           # viewers per camera
 TICKET_SEC = 120.0
 IDLE_STOP_SEC = 15.0       # ffmpeg stops this long after the last viewer left
+STREAM_MAX_SEC = 4 * 3600  # one MJPEG response lasts at most this long (a removed co-host's view ends too)
+MAX_TICKETS = 400
 FPS = 8
 WIDTH = 640
 SCHEMES = {"rtsp", "rtsps", "http", "https"}
@@ -125,6 +127,9 @@ class Tickets:
         now = time.time()
         for k in [k for k, (_, exp) in self.t.items() if exp < now]:
             self.t.pop(k, None)
+        if len(self.t) >= MAX_TICKETS:
+            for k in sorted(self.t, key=lambda k: self.t[k][1])[:len(self.t) - MAX_TICKETS + 1]:
+                self.t.pop(k, None)
         tok = secrets.token_urlsafe(18)
         self.t[tok] = (cam_id, now + TICKET_SEC)
         return tok

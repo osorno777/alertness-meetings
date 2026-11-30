@@ -190,7 +190,7 @@ class Bible:
         if not data:
             raise RuntimeError("bible_unavailable")
         p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".tmp")
+        tmp = p.with_suffix(f".{secrets.token_hex(4)}.tmp")
         tmp.write_text(json.dumps({str(k): v for k, v in sorted(data.items())}, ensure_ascii=False), encoding="utf-8")
         tmp.replace(p)
         if len(self.mem) > 400:
@@ -279,7 +279,7 @@ def clean_item(raw: dict[str, Any]) -> dict[str, Any] | None:
         it["author"] = _s(raw.get("author"), 100)
         it["number"] = _s(raw.get("number"), 20)
         secs = []
-        for sec in (raw.get("sections") or [])[:40]:
+        for sec in (raw.get("sections") if isinstance(raw.get("sections"), list) else [])[:40]:
             if isinstance(sec, dict) and _s(sec.get("text"), 1500):
                 secs.append({"label": _s(sec.get("label"), 20), "text": _s(sec.get("text"), 1500)})
         if not secs:
@@ -316,12 +316,17 @@ def clean_agenda(entries: Any, lib_ids: set[str]) -> list[dict[str, Any]]:
             if ref and ver in VERSIONS:
                 alt = {}
                 for vn, vv in (e.get("alt") or {}).items() if isinstance(e.get("alt"), dict) else []:
-                    if str(vn).isdigit() and vv in VERSIONS and len(alt) < MAX_VERSES:
+                    if re.fullmatch(r"[0-9]{1,3}", str(vn)) and isinstance(vv, str) and vv in VERSIONS and len(alt) < MAX_VERSES:
                         alt[str(int(vn))] = vv
                 out.append({"kind": "bible", "ref": _s(e.get("ref"), 60), "version": ver, "alt": alt})
         elif k == "text" and _s(e.get("title"), 140):
             out.append({"kind": "text", "title": _s(e.get("title"), 140), "body": _s(e.get("body"), 3000)})
     return out
+
+
+def _dup_key(it: dict[str, Any]) -> tuple:
+    first = (it.get("sections") or [{}])[0].get("text", "") if it.get("kind") == "song" else (it.get("body") or it.get("orig") or "")
+    return (it.get("kind"), str(it.get("title", "")).strip().lower(), str(first)[:80])
 
 
 class Library:
@@ -374,11 +379,15 @@ class Library:
         ok = bad = 0
         async with self.lock:
             items = self.items(brand)
+            seen = {_dup_key(x) for x in items}
             for raw in raws:
                 it = clean_item(raw)
                 if not it or len(items) >= LIB_MAX_ITEMS:
                     bad += 1
                     continue
+                if _dup_key(it) in seen:
+                    continue  # the same song/card imported twice (double click, same file again)
+                seen.add(_dup_key(it))
                 it["id"] = "it_" + secrets.token_hex(6)
                 it["updated"] = int(time.time())
                 it["by"] = _s(by, 60)
@@ -439,6 +448,11 @@ def song_from_text(title: str, text: str) -> dict[str, Any] | None:
 
 
 def _safe_xml(raw: bytes) -> ET.Element:
+    if b"\x00" in raw or raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        raise ValueError("xml_must_be_utf8")
+    decl = raw[:200].decode("ascii", "replace").lower()
+    if "encoding=" in decl and not re.search(r'encoding=["\'](utf-8|utf8)["\']', decl):
+        raise ValueError("xml_must_be_utf8")
     head = raw[:4096].decode("utf-8", "replace").upper()
     if "<!DOCTYPE" in head or "<!ENTITY" in raw.decode("utf-8", "replace").upper():
         raise ValueError("xml_doctype_not_allowed")
@@ -507,12 +521,20 @@ def _strip(h: str) -> str:
 def glossary_cards_from_html(raw: bytes) -> list[dict[str, Any]]:
     """'Glosario griego y hebreo' page: one <section class="slide"> per word with .tag ('01 · Griego · Mateo 21:28'),
     h1.word, p.translit, p.gloss, div.ref (heading), p.note. Read as TEXT only; the page's script never runs."""
-    h = raw[:3_000_000].decode("utf-8", "replace")
-    m = re.search(r"<title>(.*?)</title>", h, re.S | re.I)
-    deck = _strip(m.group(1)) if m else ""
+    h = raw[:1_000_000].decode("utf-8", "replace")
+    a, b = h.lower().find("<title>"), h.lower().find("</title>")
+    deck = _strip(h[a + 7:b]) if 0 <= a < b < a + 2000 else ""
     deck = re.sub(r"^Glosario griego y hebreo\s*[—-]\s*", "", deck)[:80]
     cards = []
-    for sec in re.findall(r'<section[^>]*class="[^"]*\bslide\b[^"]*"[^>]*>(.*?)</section>', h, re.S | re.I)[:200]:
+    # split on the tags (linear), never one regex across the whole page (review: quadratic backtracking)
+    chunks = h.split("<section")[1:201]
+    for ch in chunks:
+        head_end = ch.find(">")
+        if head_end < 0 or head_end > 300 or not re.search(r'class="[^"]*\bslide\b', ch[:head_end]):
+            continue
+        end = ch.find("</section>")
+        sec = ch[head_end + 1:end if end >= 0 else min(len(ch), 20000)][:20000]
+
         def f(pat: str) -> str:
             mm = re.search(pat, sec, re.S | re.I)
             return _strip(mm.group(1)) if mm else ""
@@ -531,7 +553,7 @@ def glossary_cards_from_html(raw: bytes) -> list[dict[str, Any]]:
     return cards
 
 
-def outline_cards_from_docx(raw: bytes, max_xml: int = 8_000_000) -> list[dict[str, Any]]:
+def outline_cards_from_docx(raw: bytes, max_xml: int = 1_500_000) -> list[dict[str, Any]]:
     """Sermon .docx (house format): text cards for the title, the central question, the five points and the texts."""
     import html as _h
     import io
@@ -541,7 +563,7 @@ def outline_cards_from_docx(raw: bytes, max_xml: int = 8_000_000) -> list[dict[s
     if info.file_size > max_xml:
         raise ValueError("docx_too_large")
     x = z.read(info).decode("utf-8", "replace")
-    paras = [_h.unescape(re.sub(r"<[^>]+>", "", p)).strip() for p in re.findall(r"<w:p[ >].*?</w:p>", x, flags=re.S)]
+    paras = [_h.unescape(re.sub(r"<[^>]{0,2000}>", "", p)).strip() for p in x.split("</w:p>")[:5000]]
     paras = [p for p in paras if p]
     if len(paras) < 3:
         return []

@@ -1013,7 +1013,7 @@ async def handle_proy_bible(request: web.Request) -> web.Response:
     for part in request.query.get("alt", "")[:600].split(","):
         if ":" in part:
             n, v = part.split(":", 1)
-            if n.strip().isdigit() and v.strip() in PJ.VERSIONS:
+            if re.fullmatch(r"[0-9]{1,3}", n.strip()) and v.strip() in PJ.VERSIONS:
                 alt[int(n)] = v.strip()
     try:
         verses = await PJ_passage(ref, ver, alt)
@@ -1076,11 +1076,16 @@ async def handle_proy_import(request: web.Request) -> web.Response:
     songs: list[dict[str, Any]] = []
     failed: list[str] = []
     n = 0
+    total = 0
     while True:
         part = await reader.next()
         if part is None:
             break
         if part.name != "file":
+            while await part.read_chunk(65536):  # drained, but counted against the request cap
+                total += 65536
+                if total > 4 * PROY_IMPORT_MAX:
+                    return web.json_response({"error": "request_too_large"}, status=413)
             continue
         n += 1
         if n > 50:
@@ -1092,18 +1097,19 @@ async def handle_proy_import(request: web.Request) -> web.Response:
             if not chunk:
                 break
             raw += chunk
-            if len(raw) > PROY_IMPORT_MAX:
+            total += len(chunk)
+            if len(raw) > PROY_IMPORT_MAX or total > 4 * PROY_IMPORT_MAX:
                 return web.json_response({"error": "file_too_large", "file": name}, status=413)
         try:
             low = name.lower()
             if low.endswith((".html", ".htm")):  # sermon glossary page: Greek/Hebrew cards (text only, no script runs)
-                cards = PJ.glossary_cards_from_html(raw)
+                cards = await asyncio.wait_for(asyncio.to_thread(PJ.glossary_cards_from_html, raw), 10)
                 songs.extend(cards)
                 if not cards:
                     failed.append(name)
                 continue
             if low.endswith(".docx"):  # sermon document: outline cards
-                cards = PJ.outline_cards_from_docx(raw)
+                cards = await asyncio.wait_for(asyncio.to_thread(PJ.outline_cards_from_docx, raw), 10)
                 songs.extend(cards)
                 if not cards:
                     failed.append(name)
@@ -1152,10 +1158,10 @@ def _cam_hub_stop_later(cam_id: str, hub: CAM.Hub) -> None:
     async def later() -> None:
         await asyncio.sleep(hub.idle_sec)
         if hub.viewers == 0 and CAM_HUBS.get(cam_id) is hub:
+            CAM_HUBS.pop(cam_id, None)  # first unpublish (a new viewer then gets a fresh hub), then stop
             await hub.stop_proc()
             if hub.task:
                 hub.task.cancel()
-            CAM_HUBS.pop(cam_id, None)
     asyncio.create_task(later())
 
 
@@ -1241,7 +1247,8 @@ async def handle_camera_mjpeg(request: web.Request) -> web.StreamResponse:
         await hub.start()
         await resp.prepare(request)
         seq, waited = 0, 0.0
-        while True:
+        until = time.time() + CAM.STREAM_MAX_SEC  # a stream ends after a few hours; the tile asks for a new ticket
+        while time.time() < until:
             frame, new_seq = await hub.next_frame(seq, 10.0)
             if new_seq == seq:
                 waited += 10.0
@@ -1249,9 +1256,9 @@ async def handle_camera_mjpeg(request: web.Request) -> web.StreamResponse:
                     break  # camera unreachable / stopped sending
                 continue
             waited, seq = 0.0, new_seq
-            await resp.write(b"--camframe\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(frame)).encode()
-                             + b"\r\n\r\n" + frame + b"\r\n")
-    except (ConnectionResetError, asyncio.CancelledError, RuntimeError):
+            await asyncio.wait_for(resp.write(b"--camframe\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(frame)).encode()
+                                              + b"\r\n\r\n" + frame + b"\r\n"), 15)
+    except (ConnectionResetError, asyncio.CancelledError, RuntimeError, asyncio.TimeoutError):
         pass
     finally:
         hub.viewers -= 1

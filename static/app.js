@@ -1529,6 +1529,9 @@
         break;
 
       case "present_slide":
+        // someone else changed the screen: our arrow keys stop driving it
+        if (proy.idx >= 0 && !(msg.slide && !msg.slide.body && Date.now() - (proy.blackAt || 0) < 5000)
+            && (!msg.slide || msg.slide.body !== (proy.slides[proy.idx] || {}).body)) { proy.idx = -1; $("proyCtl").classList.add("hidden"); }
         state.activeSlide = msg.slide || null;
         renderActiveSlide();
         refreshStageLayout();
@@ -2381,7 +2384,7 @@
     document.querySelectorAll("#proyPreview .proy-slide").forEach((el) => el.classList.toggle("on", proy.prevSlides === proy.slides && Number(el.dataset.pslide) === proy.idx));
   }
 
-  function proyBlack() { sendWs({ type: "present_slide", slide: { kind: "text", style: "text", title: "", body: "", footer: "" } }); }
+  function proyBlack() { proy.blackAt = Date.now(); sendWs({ type: "present_slide", slide: { kind: "text", style: "text", title: "", body: "", footer: "" } }); }
   function proyStop() {
     sendWs({ type: "present_slide", slide: null });
     proy.idx = -1;
@@ -2403,7 +2406,7 @@
         bible_unavailable: es ? "La fuente bíblica no responde; intenta de nuevo" : "The Bible source is not answering; try again" }[d.error] || d.error || r.status);
       return null;
     }
-    $("proyBibleMsg").textContent = "";
+    $("proyBibleMsg").textContent = d.verses.length >= 60 ? (es ? "Se muestran los primeros 60 versículos; pide un rango más corto." : "First 60 verses shown; ask for a shorter range.") : "";
     proy.bible = { ref, ver, data: d };
     const slides = d.verses.map((v) => ({ style: "bible", title: `${d.ref.split(":")[0]}:${v.v} (${v.version})`, body: v.text, footer: "", v: v.v, version: v.version }));
     proySetPreview(`${d.ref} (${ver})`, slides, { kind: "bible", ref, version: ver, alt: { ...proy.alt } });
@@ -2421,7 +2424,13 @@
     return slides;
   }
 
-  async function proySaveAgenda() {
+  let proySaving = Promise.resolve();
+  function proySaveAgenda() {
+    proySaving = proySaving.then(proySaveAgendaNow, proySaveAgendaNow);
+    return proySaving;
+  }
+
+  async function proySaveAgendaNow() {
     try {
       const r = await fetch(`/api/proyector/agenda/${encodeURIComponent(state.room.code)}`, { method: "PUT", headers: proyH(true), body: JSON.stringify({ entries: proy.agenda }) });
       const d = await r.json();
@@ -2462,6 +2471,7 @@
     const fd = new FormData();
     for (const f of files) fd.append("file", f, f.name);
     $("proyImportMsg").textContent = es ? "Importando…" : "Importing…";
+    $("btnProyImport").disabled = true;
     try {
       const r = await fetch("/api/proyector/import", { method: "POST", headers: proyH(), body: fd });
       const d = await r.json();
@@ -2469,6 +2479,7 @@
       $("proyFiles").value = "";
       await proyLoad();
     } catch (err) { $("proyImportMsg").textContent = "⚠ " + err.message; }
+    finally { $("btnProyImport").disabled = false; }
   }
 
   async function proyNewCard() {
@@ -2479,7 +2490,8 @@
   }
 
   function proyKeys(e) {
-    if (proy.idx < 0 || !proy.slides.length) return;
+    if (proy.idx < 0 || !proy.slides.length || !state.room) return;
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
     const t = e.target;
     if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
     if (document.querySelector(".modal:not(.hidden)")) return;
@@ -2579,6 +2591,7 @@
       try {
         const t = await (await fetch(`/api/cameras/${encodeURIComponent(c.id)}/ticket`, { method: "POST", headers: camModHeaders() })).json();
         const img = document.querySelector(`[data-cam-img="${CSS.escape(c.id)}"]`);
+        if (img) img.onerror = () => { img.removeAttribute("src"); img.alt = camEs() ? "No disponible" : "Unavailable"; img.closest(".cam-tile")?.classList.add("cam-off"); };
         if (img && t.stream) img.src = t.stream;
       } catch (_) {}
     }
@@ -2586,14 +2599,21 @@
   }
 
   function closeCamerasModal() {
-    // stop every preview stream except the one being shown to everyone
-    document.querySelectorAll("#camGrid img").forEach((img) => { if (!camState.showing || img !== camState.showing.img) img.src = ""; });
+    // stop every preview stream (what everyone sees has its own image element)
+    document.querySelectorAll("#camGrid img").forEach((img) => { img.onerror = null; img.removeAttribute("src"); });
     closeModal("modalCameras");
   }
 
   async function showCameraToEveryone(camId) {
-    const img = document.querySelector(`[data-cam-img="${CSS.escape(camId)}"]`);
-    if (!img || !img.src) return;
+    const tile = document.querySelector(`[data-cam-img="${CSS.escape(camId)}"]`);
+    if (!tile || !tile.src || !tile.naturalWidth) {
+      toast(camEs() ? "Esa cámara aún no muestra imagen." : "That camera is not showing a picture yet.");
+      return;
+    }
+    if (camState.showing) await camStopShowing(true);
+    const img = new Image();  // its own stream: rebuilding the tiles never detaches what everyone sees
+    img.src = tile.src;
+    img.onerror = () => { if (camState.showing && camState.showing.img === img) { camStopShowing(true); toast(camEs() ? "Se perdió la cámara." : "Camera lost."); } };
     if (state.sharing) await toggleScreenShare(true);
     const cv = document.createElement("canvas");
     cv.width = 1280; cv.height = 720;
@@ -2624,7 +2644,7 @@
     const sh = camState.showing;
     camState.showing = null;
     if (stopShare && sh && state.sharing && state.screenStream === sh.stream) await toggleScreenShare(true);
-    if (sh && $("modalCameras").classList.contains("hidden")) sh.img.src = "";
+    if (sh) sh.img.src = "";  // always end its MJPEG connection (review: leaked stream kept ffmpeg running)
     $("btnCamStopShow").classList.add("hidden");
   }
 
@@ -3604,6 +3624,7 @@
   });
 
   function teardownCall(sendLeave = true) {
+    try { proy.idx = -1; proy.slides = []; $("proyCtl").classList.add("hidden"); if (camState.showing) camStopShowing(false); } catch (_) {}
     if (state.backGuard) { state.backGuard = false; try { history.back(); } catch (_) {} }
     state.waitingForHost = false;
     clearTimeout(waitRetryTimer);

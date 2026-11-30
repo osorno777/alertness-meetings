@@ -262,6 +262,18 @@ async def run() -> None:
             for w in (j, v, p):
                 await w.close()
         await runner.cleanup(); await fr.cleanup()
+    # review finding 2: importers are linear-time and capped (a hostile page must not freeze the server)
+    import time as _t
+    t0 = _t.time()
+    PJ.glossary_cards_from_html(b'<section class="slide">' * 40000)
+    PJ.outline_cards_from_docx(sermon_docx())
+    bad16 = '<?xml version="1.0" encoding="UTF-16"?><song><title>x</title></song>'.encode("utf-16")
+    try:
+        PJ.song_from_opensong(bad16); raise AssertionError("UTF-16 XML must be refused")
+    except ValueError:
+        pass
+    assert _t.time() - t0 < 3, _t.time() - t0
+    print("[PASS] importers: a 900 KB hostile glossary parses in under 3 s; UTF-16 XML refused"); n += 1
     print(f"ALL {n} V2.5 CHECKS PASSED")
 
 
