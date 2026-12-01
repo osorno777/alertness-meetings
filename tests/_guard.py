@@ -39,3 +39,6 @@ os.environ["MEETINGS_GOOGLE_MT_API_BASE"] = "http://127.0.0.1:9"
 # ... and route A is off unless a test turns it on itself (tests/test_route_a.py): local runs behave like CI
 os.environ["MEETINGS_SCRIBE_LANGS"] = "off"
 os.environ["MEETINGS_GOOGLE_MT_LANGS"] = "off"
+# dummy keys win over the workspace .env (read_dotenv_val reads os.environ first): no real key is even loaded
+os.environ["MEETINGS_ELEVENLABS_KEY"] = "test-dummy-elevenlabs"
+os.environ["MEETINGS_GOOGLE_TRANSLATE_KEY"] = "test-dummy-google"

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import html as _html
 import datetime
 import hashlib
 import hmac
@@ -671,7 +672,8 @@ AI_MT_MODEL = (MP.read_dotenv_val("MEETINGS_AI_MT_MODEL") or "@cf/meta/llama-3.3
 # John 1 Dec (route A, measured: Bengali on Cloudflare Whisper 32% character errors, Scribe 1.5%; Google Translate the
 # best into/out of Bengali): these languages are heard by ElevenLabs Scribe and translated by Google Translate.
 def _lang_set(key: str, default: str) -> set:
-    return {x.strip().lower() for x in (MP.read_dotenv_val(key) or default).split(",") if x.strip()}
+    raw = (MP.read_dotenv_val(key) or default).split("#", 1)[0]  # an inline .env comment is not a language
+    return {x.strip().lower() for x in raw.split(",") if x.strip()}
 
 
 SCRIBE_KEY = (MP.read_dotenv_val("MEETINGS_ELEVENLABS_KEY") or MP.read_dotenv_val("ELEVENLABS_API_KEY") or "").strip()
@@ -687,7 +689,8 @@ GT_KEY = (MP.read_dotenv_val("MEETINGS_GOOGLE_TRANSLATE_KEY") or MP.read_dotenv_
 GT_LANGS = _lang_set("MEETINGS_GOOGLE_MT_LANGS", "bn")
 GT_API_BASE = (MP.read_dotenv_val("MEETINGS_GOOGLE_MT_API_BASE") or "https://translation.googleapis.com").strip().rstrip("/")
 GT_DAILY_CHARS = _int_env("MEETINGS_GOOGLE_DAILY_CHARS", 250000)          # ~USD 5 a day at most (USD 20 per million)
-_EXT_DAY: dict[str, Any] = {"day": "", "scribe_sec": 0.0, "gt_chars": 0}
+_EXT_DAY: dict[str, Any] = {"day": "", "scribe_sec": 0.0, "gt_chars": 0, "said": set()}
+_EXT_FAIL: dict[str, float] = {"scribe": 0.0, "google": 0.0}  # after a failure the engine rests 60 s (review e878177)
 CAPTION_LANG_NAMES = {"en": "English", "es": "Spanish", "it": "Italian", "pt": "Portuguese", "fr": "French",
                       "bn": "Bengali", "hi": "Hindi", "ur": "Urdu", "ml": "Malayalam", "ko": "Korean", "yo": "Yoruba",
                       "sw": "Swahili", "ln": "Lingala", "am": "Amharic", "af": "Afrikaans", "id": "Indonesian",
@@ -830,9 +833,12 @@ def _ext_charge(kind: str, amount: float) -> bool:
     """Daily ceilings for the paid engines (UTC day, in memory): False = over the ceiling, use the Cloudflare engine."""
     day = time.strftime("%Y-%m-%d", time.gmtime())
     if _EXT_DAY["day"] != day:
-        _EXT_DAY.update(day=day, scribe_sec=0.0, gt_chars=0)
+        _EXT_DAY.update(day=day, scribe_sec=0.0, gt_chars=0, said=set())
     cap = SCRIBE_DAILY_SEC if kind == "scribe_sec" else GT_DAILY_CHARS
     if _EXT_DAY[kind] + amount > cap:
+        if kind not in _EXT_DAY["said"]:
+            _EXT_DAY["said"].add(kind)
+            print(f"[meetings] subtitles: daily ceiling reached for {kind}; Cloudflare engines until 00:00 UTC", flush=True)
         return False
     _EXT_DAY[kind] += amount
     return True
@@ -840,7 +846,7 @@ def _ext_charge(kind: str, amount: float) -> bool:
 
 async def _scribe_stt(wav: bytes, lang: str) -> tuple[str, str] | None:
     """ElevenLabs Scribe: (text, language) or None on any failure (the key is never logged)."""
-    if not SCRIBE_KEY:
+    if not SCRIBE_KEY or time.time() < _EXT_FAIL["scribe"]:
         return None
     try:
         import aiohttp as _ah
@@ -851,11 +857,12 @@ async def _scribe_stt(wav: bytes, lang: str) -> tuple[str, str] | None:
             form.add_field("language_code", SCRIBE_ISO3.get(lang, lang))
         form.add_field("tag_audio_events", "false")
         form.add_field("diarize", "false")
-        async with _ah.ClientSession(timeout=_ah.ClientTimeout(total=15)) as s:
+        async with _ah.ClientSession(timeout=_ah.ClientTimeout(total=6)) as s:
             async with s.post(f"{SCRIBE_API_BASE}/v1/speech-to-text", data=form,
                               headers={"xi-api-key": SCRIBE_KEY, **TURN_UA}) as r:
                 if r.status != 200:
                     print(f"[meetings] subtitles: Scribe answered {r.status}", flush=True)
+                    _EXT_FAIL["scribe"] = time.time() + 60
                     return None
                 d = await r.json(content_type=None)
         if not isinstance(d, dict) or not isinstance(d.get("text"), str):
@@ -865,29 +872,34 @@ async def _scribe_stt(wav: bytes, lang: str) -> tuple[str, str] | None:
         return d["text"], back.get(lc, lc if len(lc) == 2 else lang)
     except Exception as exc:
         print(f"[meetings] subtitles: Scribe failed ({type(exc).__name__})", flush=True)
+        _EXT_FAIL["scribe"] = time.time() + 60
         return None
 
 
 async def _google_mt(text: str, src: str, tgt: str) -> str | None:
     """Google Translate v2 (plain text). None on any failure; the key goes in a header, never in a URL or a log."""
-    if not GT_KEY:
+    if not GT_KEY or time.time() < _EXT_FAIL["google"]:
         return None
     try:
         import aiohttp as _ah
         body: dict[str, Any] = {"q": text, "target": tgt, "format": "text"}
         if src:
             body["source"] = src
-        async with _ah.ClientSession(timeout=_ah.ClientTimeout(total=8)) as s:
+        async with _ah.ClientSession(timeout=_ah.ClientTimeout(total=4)) as s:
             async with s.post(f"{GT_API_BASE}/language/translate/v2", json=body,
                               headers={"X-Goog-Api-Key": GT_KEY, **TURN_UA}) as r:
                 if r.status != 200:
                     print(f"[meetings] subtitles: Google Translate answered {r.status}", flush=True)
+                    _EXT_FAIL["google"] = time.time() + 60
                     return None
                 d = await r.json(content_type=None)
         out = d["data"]["translations"][0]["translatedText"]
-        return out if isinstance(out, str) and out.strip() else None
+        if not (isinstance(out, str) and out.strip()):
+            return None
+        return _html.unescape(out) if "&" in out else out  # never show &#39; to a reader
     except Exception as exc:
         print(f"[meetings] subtitles: Google Translate failed ({type(exc).__name__})", flush=True)
+        _EXT_FAIL["google"] = time.time() + 60
         return None
 # Whisper's well-known inventions on silence or music (never shown)
 _CAP_JUNK = re.compile(r"(^\W*(thank you for watching|thanks for watching|gracias por ver( el video)?|\.\.\.)\W*$)|"
