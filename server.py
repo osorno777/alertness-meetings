@@ -668,6 +668,26 @@ AI_STT_MODEL = (MP.read_dotenv_val("MEETINGS_AI_STT_MODEL") or "@cf/deepgram/nov
 AI_STT_FALLBACK = (MP.read_dotenv_val("MEETINGS_AI_STT_FALLBACK") or "@cf/openai/whisper-large-v3-turbo").strip()
 NOVA_LANGS = {"en", "es", "fr", "de", "hi", "ru", "pt", "ja", "it", "nl"}  # Nova-3 'multi' (code-switching) languages
 AI_MT_MODEL = (MP.read_dotenv_val("MEETINGS_AI_MT_MODEL") or "@cf/meta/llama-3.3-70b-instruct-fp8-fast").strip()
+# John 1 Dec (route A, measured: Bengali on Cloudflare Whisper 32% character errors, Scribe 1.5%; Google Translate the
+# best into/out of Bengali): these languages are heard by ElevenLabs Scribe and translated by Google Translate.
+def _lang_set(key: str, default: str) -> set:
+    return {x.strip().lower() for x in (MP.read_dotenv_val(key) or default).split(",") if x.strip()}
+
+
+SCRIBE_KEY = (MP.read_dotenv_val("MEETINGS_ELEVENLABS_KEY") or MP.read_dotenv_val("ELEVENLABS_API_KEY") or "").strip()
+SCRIBE_MODEL = (MP.read_dotenv_val("MEETINGS_SCRIBE_MODEL") or "scribe_v2").strip()
+SCRIBE_API_BASE = (MP.read_dotenv_val("MEETINGS_SCRIBE_API_BASE") or "https://api.elevenlabs.io").strip().rstrip("/")
+SCRIBE_LANGS = _lang_set("MEETINGS_SCRIBE_LANGS", "bn")
+SCRIBE_ISO3 = {"bn": "ben", "hi": "hin", "ur": "urd", "ml": "mal", "ko": "kor", "yo": "yor", "sw": "swa", "ln": "lin",
+               "am": "amh", "af": "afr", "id": "ind", "vi": "vie", "ar": "ara", "fa": "fas", "zh": "cmn", "ja": "jpn",
+               "en": "eng", "es": "spa", "it": "ita", "pt": "por", "fr": "fra"}
+SCRIBE_DAILY_SEC = _int_env("MEETINGS_SCRIBE_DAILY_SEC", 4 * 3600)        # ~USD 0.80 a day at most (USD 0.20/h)
+GT_KEY = (MP.read_dotenv_val("MEETINGS_GOOGLE_TRANSLATE_KEY") or MP.read_dotenv_val("GOOGLE_MEETINGS_API_KEY")
+          or MP.read_dotenv_val("GOOGLE_CLOUD_TRANSLATE_QC_API_KEY") or "").strip()
+GT_LANGS = _lang_set("MEETINGS_GOOGLE_MT_LANGS", "bn")
+GT_API_BASE = (MP.read_dotenv_val("MEETINGS_GOOGLE_MT_API_BASE") or "https://translation.googleapis.com").strip().rstrip("/")
+GT_DAILY_CHARS = _int_env("MEETINGS_GOOGLE_DAILY_CHARS", 250000)          # ~USD 5 a day at most (USD 20 per million)
+_EXT_DAY: dict[str, Any] = {"day": "", "scribe_sec": 0.0, "gt_chars": 0}
 CAPTION_LANG_NAMES = {"en": "English", "es": "Spanish", "it": "Italian", "pt": "Portuguese", "fr": "French",
                       "bn": "Bengali", "hi": "Hindi", "ur": "Urdu", "ml": "Malayalam", "ko": "Korean", "yo": "Yoruba",
                       "sw": "Swahili", "ln": "Lingala", "am": "Amharic", "af": "Afrikaans", "id": "Indonesian",
@@ -804,6 +824,71 @@ def _cap_charge(code: str, neurons: float, force: bool = False) -> bool:
     return True
 _CAP_SEM = asyncio.Semaphore(3)    # at most 3 phrases with Cloudflare at once
 _CAP_FAIL: dict[str, float] = {"until": 0.0}
+
+
+def _ext_charge(kind: str, amount: float) -> bool:
+    """Daily ceilings for the paid engines (UTC day, in memory): False = over the ceiling, use the Cloudflare engine."""
+    day = time.strftime("%Y-%m-%d", time.gmtime())
+    if _EXT_DAY["day"] != day:
+        _EXT_DAY.update(day=day, scribe_sec=0.0, gt_chars=0)
+    cap = SCRIBE_DAILY_SEC if kind == "scribe_sec" else GT_DAILY_CHARS
+    if _EXT_DAY[kind] + amount > cap:
+        return False
+    _EXT_DAY[kind] += amount
+    return True
+
+
+async def _scribe_stt(wav: bytes, lang: str) -> tuple[str, str] | None:
+    """ElevenLabs Scribe: (text, language) or None on any failure (the key is never logged)."""
+    if not SCRIBE_KEY:
+        return None
+    try:
+        import aiohttp as _ah
+        form = _ah.FormData()
+        form.add_field("file", wav, filename="phrase.wav", content_type="audio/wav")
+        form.add_field("model_id", SCRIBE_MODEL)
+        if lang:
+            form.add_field("language_code", SCRIBE_ISO3.get(lang, lang))
+        form.add_field("tag_audio_events", "false")
+        form.add_field("diarize", "false")
+        async with _ah.ClientSession(timeout=_ah.ClientTimeout(total=15)) as s:
+            async with s.post(f"{SCRIBE_API_BASE}/v1/speech-to-text", data=form,
+                              headers={"xi-api-key": SCRIBE_KEY, **TURN_UA}) as r:
+                if r.status != 200:
+                    print(f"[meetings] subtitles: Scribe answered {r.status}", flush=True)
+                    return None
+                d = await r.json(content_type=None)
+        if not isinstance(d, dict) or not isinstance(d.get("text"), str):
+            return None
+        lc = str(d.get("language_code") or "").lower()
+        back = {v: k for k, v in SCRIBE_ISO3.items()}
+        return d["text"], back.get(lc, lc if len(lc) == 2 else lang)
+    except Exception as exc:
+        print(f"[meetings] subtitles: Scribe failed ({type(exc).__name__})", flush=True)
+        return None
+
+
+async def _google_mt(text: str, src: str, tgt: str) -> str | None:
+    """Google Translate v2 (plain text). None on any failure; the key goes in a header, never in a URL or a log."""
+    if not GT_KEY:
+        return None
+    try:
+        import aiohttp as _ah
+        body: dict[str, Any] = {"q": text, "target": tgt, "format": "text"}
+        if src:
+            body["source"] = src
+        async with _ah.ClientSession(timeout=_ah.ClientTimeout(total=8)) as s:
+            async with s.post(f"{GT_API_BASE}/language/translate/v2", json=body,
+                              headers={"X-Goog-Api-Key": GT_KEY, **TURN_UA}) as r:
+                if r.status != 200:
+                    print(f"[meetings] subtitles: Google Translate answered {r.status}", flush=True)
+                    return None
+                d = await r.json(content_type=None)
+        out = d["data"]["translations"][0]["translatedText"]
+        return out if isinstance(out, str) and out.strip() else None
+    except Exception as exc:
+        print(f"[meetings] subtitles: Google Translate failed ({type(exc).__name__})", flush=True)
+        return None
 # Whisper's well-known inventions on silence or music (never shown)
 _CAP_JUNK = re.compile(r"(^\W*(thank you for watching|thanks for watching|gracias por ver( el video)?|\.\.\.)\W*$)|"
                        r"subt[ií]tulos? (realizados|por la comunidad)|amara\.org", re.I)
@@ -1026,8 +1111,10 @@ async def caption_phrase(room: "Room", peer: "Peer", raw: bytes, ph_report: dict
     if not peer.cap_audio.take(secs):
         return "rate_limited"  # more audio than anyone can speak: never sent to Cloudflare
     spoken = [x for x in (peer.cap_speak, *peer.cap_also) if x]  # native first, then the others he ticked
-    use_nova = "nova" in AI_STT_MODEL and all(x in NOVA_LANGS for x in spoken)
-    stt_est = secs / 60.0 * (NOVA_NEURONS_PER_MIN if use_nova else STT_NEURONS_PER_MIN)
+    # John 1 Dec route A: a speaker of a Scribe language (Bengali) is heard by ElevenLabs Scribe
+    use_scribe = bool(SCRIBE_KEY) and any(x in SCRIBE_LANGS for x in spoken) and _ext_charge("scribe_sec", secs)
+    use_nova = not use_scribe and "nova" in AI_STT_MODEL and all(x in NOVA_LANGS for x in spoken)
+    stt_est = 0.0 if use_scribe else secs / 60.0 * (NOVA_NEURONS_PER_MIN if use_nova else STT_NEURONS_PER_MIN)
     if not _cap_charge(room.code, stt_est):
         return "daily_cap"
     async with _CAP_SEM:
@@ -1038,6 +1125,14 @@ async def caption_phrase(room: "Room", peer: "Peer", raw: bytes, ph_report: dict
 
         t_stt = time.time()
         res = None
+        if use_scribe:
+            got = await _scribe_stt(wav, spoken[0] if len(spoken) == 1 else "")
+            if got is not None:
+                res = {"scribe": True}
+                text, src = got
+                src = _cap_lang(src) or (spoken[0] if spoken else "")
+            else:  # Scribe failed: Cloudflare Whisper as before (charged now)
+                _cap_charge(room.code, secs / 60.0 * STT_NEURONS_PER_MIN, force=True)
         if use_nova:
             q = "punctuate=true&smart_format=true&language=" + (spoken[0] if len(spoken) == 1 else "multi")
             res = await _ai_run_raw(AI_STT_MODEL, q, wav, "audio/wav", timeout=12)
@@ -1079,6 +1174,16 @@ async def caption_phrase(room: "Room", peer: "Peer", raw: bytes, ph_report: dict
         est_each = (8.0 + len(text) / 5.0) if llm else ((len(text) / 3.0) * 2.4 + 8) * MT_NEURONS_PER_TOKEN
         t_mt = time.time()
         wanted = list(targets)  # every reader language this phrase should reach (the hosts see what it did not)
+        # John 1 Dec route A: from or into Bengali -> Google Translate (falls back to Llama if it fails)
+        gt_targets = [t for t in targets if GT_KEY and (src in GT_LANGS or t in GT_LANGS)]
+        if gt_targets and not _ext_charge("gt_chars", len(text) * len(gt_targets)):
+            gt_targets = []
+        if gt_targets:
+            gt_outs = await asyncio.gather(*[_google_mt(text, src if sure else "", t) for t in gt_targets])
+            for t, o in zip(gt_targets, gt_outs):
+                if o:
+                    tr[t] = o.strip()[:900]
+        targets = [t for t in targets if t not in tr]
         if targets and not _cap_charge(room.code, len(targets) * est_each):
             targets = []  # over the ceiling: the original line is still shown
         if targets:

@@ -33,3 +33,6 @@ if _reasons:
 os.environ["MEETINGS_TURN_API_BASE"] = "http://127.0.0.1:9"
 # Same for live subtitles (v2.4, 30 Nov): the real Workers AI token will live in the workspace .env; no test may spend it.
 os.environ["MEETINGS_AI_API_BASE"] = "http://127.0.0.1:9"
+# And the paid Bengali engines (v2.8a, 1 Dec): ElevenLabs Scribe and Google Translate keys are in the workspace .env.
+os.environ["MEETINGS_SCRIBE_API_BASE"] = "http://127.0.0.1:9"
+os.environ["MEETINGS_GOOGLE_MT_API_BASE"] = "http://127.0.0.1:9"
