@@ -2140,6 +2140,7 @@
     const canPres = Boolean(mod || state.canPresent);
     document.querySelectorAll(".host-only").forEach((el) => el.classList.toggle("hidden", !state.isHost));
     document.querySelectorAll(".mod-only").forEach((el) => el.classList.toggle("hidden", !mod));
+    $("btnCameras").classList.toggle("hidden", !mod || !(state.camBrands || []).includes(state.brand));  // never on BH
     document.querySelectorAll(".presenter-only").forEach((el) => el.classList.toggle("hidden", !canPres));
     $("btnReclaimHost").classList.toggle("hidden", !(state.hostAuthed && !state.isHost));
   }
@@ -2306,8 +2307,8 @@
     $("btnProyShowFirst").textContent = es ? "▶ Mostrar" : "▶ Show";
     $("btnProyAddOrder").textContent = es ? "+ Orden" : "+ Order";
     $("proyImportHelp").textContent = es
-      ? "Glosario del sermón (.html), sermón (.docx), himnos en texto (.txt: línea en blanco = nueva estrofa; «Coro:» nombra la estrofa) u OpenLyrics/OpenSong (.xml)."
-      : "Sermon glossary (.html), sermon (.docx), songs as text (.txt: blank line = new verse; 'Chorus:' names it) or OpenLyrics/OpenSong (.xml).";
+      ? "Glosario del sermón (.html), sermón (.docx), himnos en texto (.txt: línea en blanco = nueva estrofa; «Coro:» nombra la estrofa), OpenLyrics/OpenSong (.xml) o cancioneros de VideoPsalm (.vpc sin candado)."
+      : "Sermon glossary (.html), sermon (.docx), songs as text (.txt: blank line = new verse; 'Chorus:' names it), OpenLyrics/OpenSong (.xml) or unlocked VideoPsalm songbooks (.vpc).";
     $("proyOrderNote").textContent = es ? "Toca un elemento para verlo; ▲▼ para ordenar. Se guarda solo." : "Tap an item to preview; ▲▼ to reorder. Saved automatically.";
     openModal("modalProy");
     await proyLoad();
@@ -2650,16 +2651,21 @@
 
   async function loadCameraSettings() {
     const es = camEs();
+    const camOn = state.camBrands || [];
+    const siteOn = camOn.includes(state.siteBrand);
+    $("cardCameras").classList.toggle("hidden", !siteOn);  // John 30 Nov: AlertnessAI.com version only, never BH
+    if (!siteOn) return;
+    [...$("camAddBrand").options].forEach((o) => { o.hidden = o.disabled = !camOn.includes(o.value); });
     $("camSetTitle").textContent = es ? "Cámaras IP" : "IP Cameras";
     $("camSetSub").textContent = es
       ? "Cámaras fijas (Tapo, Hikvision, Dahua…) por su dirección RTSP. El anfitrión y los coanfitriones las ven durante la reunión y pueden mostrar una a todos. La dirección y su contraseña quedan en el servidor."
       : "Fixed cameras (Tapo, Hikvision, Dahua ...) by their RTSP address. Host and co-hosts can watch them during a meeting and show one to everyone. The address and its password stay on the server.";
     $("camAddName").placeholder = es ? "Nombre (ej. Púlpito)" : "Name (e.g. Pulpit)";
     $("btnCamAdd").textContent = es ? "Agregar" : "Add";
-    $("camAddBrand").value = state.brand;
+    $("camAddBrand").value = camOn.includes(state.brand) ? state.brand : state.siteBrand;
     try {
       const all = [];
-      for (const b of ["alertness", "ab", "bh"]) {
+      for (const b of camOn) {
         const d = await (await fetch(`/api/cameras?brand=${b}`)).json();
         (d.cameras || []).forEach((c) => all.push(c));
       }
@@ -2684,7 +2690,8 @@
     } else {
       const msg = { bad_scheme: es ? "La dirección debe empezar con rtsp://, rtsps://, http:// o https://" : "The address must start with rtsp://, rtsps://, http:// or https://",
         name_required: es ? "Falta el nombre" : "Name required", host_login_required: es ? "Inicia sesión como anfitrión" : "Host login required",
-        too_many_cameras: es ? "Máximo 12 cámaras" : "At most 12 cameras" }[d.error] || (es ? "Dirección no válida" : "Invalid address");
+        too_many_cameras: es ? "Máximo 12 cámaras" : "At most 12 cameras",
+        camera_brand_off: es ? "Las cámaras no están activas en este sitio" : "Cameras are not enabled for this site" }[d.error] || (es ? "Dirección no válida" : "Invalid address");
       $("camAddMsg").textContent = "⚠ " + msg;
     }
   }
@@ -4286,9 +4293,11 @@
       const site = await (await fetch("/api/site")).json();
       state.siteBrand = BRANDS[site.siteBrand] ? site.siteBrand : "alertness";
       state.guestPwRequired = site.guestPasswordRequired || {};
+      state.camBrands = Array.isArray(site.cameraBrands) ? site.cameraBrands : [];
     } catch (_) {
       state.siteBrand = "alertness";
       state.guestPwRequired = {};
+      state.camBrands = [];
     }
     try { const pw = sessionStorage.getItem("meetings_site_pw"); if (pw) $("inpSitePw").value = pw; } catch (_) {}
     const qb = (params.get("brand") || "").toLowerCase();

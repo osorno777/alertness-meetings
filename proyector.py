@@ -553,6 +553,59 @@ def glossary_cards_from_html(raw: bytes) -> list[dict[str, Any]]:
     return cards
 
 
+_VP_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|([A-Za-z_]\w{0,40})(\s*:)')
+VP_MAX_JSON = 8 * 1024 * 1024
+VP_MAX_SONGS = 1500
+
+
+def _vp_json(text: str) -> Any:
+    """VideoPsalm writes JavaScript object text (bare keys: {Songs:[{ID:1,Text:"..."}]}); quote the keys, then parse."""
+    def q(m: re.Match) -> str:
+        return f'"{m.group(1)}"{m.group(2)}' if m.group(1) else m.group(0)
+    return json.loads(_VP_TOKEN.sub(q, text), strict=False)
+
+
+def items_from_videopsalm(raw: bytes) -> list[dict[str, Any]]:
+    """A VideoPsalm songbook (.vpc = zip holding one .json, or the .json itself) as song items, one slide per verse.
+    A songbook VideoPsalm locked with a password raises ValueError('videopsalm_locked'): we never open those."""
+    import io
+    import zipfile
+    texts: list[str] = []
+    if raw[:2] == b"PK":
+        z = zipfile.ZipFile(io.BytesIO(raw))
+        infos = [i for i in z.infolist() if not i.is_dir()][:5]
+        if any(i.flag_bits & 0x1 for i in infos):
+            raise ValueError("videopsalm_locked")
+        for i in infos:
+            if not i.filename.lower().endswith(".json"):
+                continue
+            with z.open(i) as f:
+                data = f.read(VP_MAX_JSON + 1)
+            if len(data) > VP_MAX_JSON:
+                raise ValueError("videopsalm_too_large")
+            texts.append(data.decode("utf-8-sig", "replace"))
+    else:
+        texts.append(raw.decode("utf-8-sig", "replace"))
+    out: list[dict[str, Any]] = []
+    for t in texts:
+        book = _vp_json(t)
+        if not isinstance(book, dict) or not isinstance(book.get("Songs"), list):
+            continue
+        name = _s(book.get("Text"), 30)
+        for s in book["Songs"][:VP_MAX_SONGS]:
+            if not isinstance(s, dict):
+                continue
+            verses = [v for v in (s.get("Verses") if isinstance(s.get("Verses"), list) else []) if isinstance(v, dict)]
+            secs = [{"label": _s(v.get("Tag"), 20) or str(n + 1), "text": _s(v.get("Text"), 1500).replace("\r\n", "\n")}
+                    for n, v in enumerate(verses[:40])]
+            it = clean_item({"kind": "song", "title": _s(s.get("Text"), 140), "number": _s(s.get("Reference"), 20),
+                             "author": _s(s.get("Author") or s.get("Copyright"), 100), "sections": secs,
+                             "tags": [name, "VideoPsalm"] if name else ["VideoPsalm"]})
+            if it:
+                out.append(it)
+    return out
+
+
 def outline_cards_from_docx(raw: bytes, max_xml: int = 1_500_000) -> list[dict[str, Any]]:
     """Sermon .docx (house format): text cards for the title, the central question, the five points and the texts."""
     import html as _h

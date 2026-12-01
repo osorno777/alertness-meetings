@@ -1114,6 +1114,18 @@ async def handle_proy_import(request: web.Request) -> web.Response:
                 if not cards:
                     failed.append(name)
                 continue
+            if low.endswith((".vpc", ".json")):  # VideoPsalm songbook; a locked one is named, never opened
+                try:
+                    vp = await asyncio.wait_for(asyncio.to_thread(PJ.items_from_videopsalm, raw), 10)
+                except ValueError as e:
+                    if str(e) != "videopsalm_locked":
+                        raise
+                    failed.append(f"{name} (locked by VideoPsalm / bloqueado por VideoPsalm)")
+                    continue
+                songs.extend(vp)
+                if not vp:
+                    failed.append(name)
+                continue
             if low.endswith(".txt"):
                 text = raw.decode("utf-8-sig", "replace")
                 song = PJ.song_from_text(Path(name).stem, text)
@@ -1152,6 +1164,9 @@ async def handle_proy_agenda(request: web.Request) -> web.Response:
 CAM_STORE = CAM.CameraStore(DATA_DIR / "cameras.json")
 CAM_TICKETS = CAM.Tickets()
 CAM_HUBS: dict[str, CAM.Hub] = {}
+# John 30 Nov 2026: cameras only in the AlertnessAI.com version (Sergio's copy is a rebrand of it), never on BH.
+CAM_BRANDS = {b.strip().lower() for b in (MP.read_dotenv_val("MEETINGS_CAMERA_BRANDS") or "alertness").split(",")
+              if b.strip()}
 
 
 def _cam_hub_stop_later(cam_id: str, hub: CAM.Hub) -> None:
@@ -1170,7 +1185,9 @@ async def handle_cameras_list(request: web.Request) -> web.Response:
     if not a:
         return _proy_deny()
     host = is_host_authenticated(request)
-    return web.json_response({"brand": a[0], "cameras": CAM_STORE.public(a[0], with_mask=host), "canEdit": host})
+    on = a[0] in CAM_BRANDS
+    return web.json_response({"brand": a[0], "enabled": on, "cameras": CAM_STORE.public(a[0], with_mask=host) if on else [],
+                              "canEdit": bool(host and on)})
 
 
 async def handle_cameras_add(request: web.Request) -> web.Response:
@@ -1183,6 +1200,8 @@ async def handle_cameras_add(request: web.Request) -> web.Response:
     if not isinstance(body, dict):
         return web.json_response({"error": "bad_json"}, status=400)
     brand = brand_or_site(body.get("brand"), request)
+    if brand not in CAM_BRANDS:
+        return web.json_response({"error": "camera_brand_off"}, status=400)
     res = await CAM_STORE.add(str(body.get("name") or ""), str(body.get("url") or ""), brand)
     if isinstance(res, str):
         return web.json_response({"error": res}, status=400)
@@ -1207,7 +1226,7 @@ async def handle_camera_ticket(request: web.Request) -> web.Response:
     if not a:
         return _proy_deny()
     cam = CAM_STORE.get(request.match_info.get("cam", "")[:20])
-    if not cam or (cam.get("brand") != a[0] and a[1] != "host"):
+    if not cam or cam.get("brand") not in CAM_BRANDS or (cam.get("brand") != a[0] and a[1] != "host"):
         return web.json_response({"error": "camera_not_found"}, status=404)
     t = CAM_TICKETS.issue(cam["id"])
     return web.json_response({"ticket": t, "stream": f"/api/cameras/{cam['id']}/mjpeg?t={t}",
@@ -1232,7 +1251,7 @@ async def handle_camera_mjpeg(request: web.Request) -> web.StreamResponse:
     if not CAM_TICKETS.ok(request.query.get("t", ""), cam_id):
         return web.json_response({"error": "ticket_required"}, status=401)
     cam = CAM_STORE.get(cam_id)
-    if not cam:
+    if not cam or cam.get("brand") not in CAM_BRANDS:
         return web.json_response({"error": "camera_not_found"}, status=404)
     hub = _camera_hub(cam)
     if isinstance(hub, str):
@@ -1273,7 +1292,7 @@ async def handle_camera_snapshot(request: web.Request) -> web.Response:
     if not CAM_TICKETS.ok(request.query.get("t", ""), cam_id):
         return web.json_response({"error": "ticket_required"}, status=401)
     cam = CAM_STORE.get(cam_id)
-    if not cam:
+    if not cam or cam.get("brand") not in CAM_BRANDS:
         return web.json_response({"error": "camera_not_found"}, status=404)
     hub = _camera_hub(cam)
     if isinstance(hub, str):
@@ -1829,6 +1848,7 @@ async def handle_site(request: web.Request) -> web.Response:
     return web.json_response({
         "siteBrand": site_brand(request),
         "guestPasswordRequired": {b: bool(pw) for b, pw in GUEST_PASSWORDS.items()},
+        "cameraBrands": sorted(CAM_BRANDS),
     })
 
 

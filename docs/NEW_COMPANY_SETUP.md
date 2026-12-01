@@ -136,6 +136,9 @@ Cloudflare error 1033.
 
 ## 6b. IP cameras (optional)
 
+Cameras are on only for the brands listed in `MEETINGS_CAMERA_BRANDS` in `.env` (default `alertness`, which is
+the brand your company's copy is built on, so nothing to change). They never show on the BH site.
+
 Log in as host, open **Live & Uploads**, and in **IP Cameras** add each camera by name and RTSP address
 (e.g. `rtsp://user:password@192.168.1.20:554/stream1`). The camera must be reachable from THIS computer (same
 network). Never open a router port for it. The address stays in `cameras.json` in the data folder; back it up with
