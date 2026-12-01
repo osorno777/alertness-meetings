@@ -35,6 +35,31 @@ window.VirtualBgEngine = (() => {
   const TASKS_VER = "0.10.14";
   const TASKS_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${TASKS_VER}`;
   const TASKS_MODEL = "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/1/selfie_segmenter.tflite";
+  // John 1 Dec ('like Zoom'): run the model on the graphics chip when there is a real one (fast enough to pair every
+  // frame with its own mask); software-rendered browsers (SwiftShader etc.) and a GPU that proves slow use the CPU.
+  let tasksDelegate = (() => { try { return localStorage.getItem("meetings_vbg_delegate") || ""; } catch (_) { return ""; } })();
+  if (tasksDelegate !== "CPU" && tasksDelegate !== "GPU") tasksDelegate = hasRealGpu() ? "GPU" : "CPU";
+  const gpuProbe = { n: 0, sum: 0 };
+
+  function hasRealGpu() {
+    try {
+      const gl = document.createElement("canvas").getContext("webgl2") || document.createElement("canvas").getContext("webgl");
+      if (!gl) return false;
+      const ext = gl.getExtension("WEBGL_debug_renderer_info");
+      const r = String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER) || "");
+      return !/swiftshader|software|llvmpipe|basic render|microsoft basic/i.test(r);
+    } catch (_) { return false; }
+  }
+
+  function rememberDelegate(d) { tasksDelegate = d; try { localStorage.setItem("meetings_vbg_delegate", d); } catch (_) {} }
+
+  function switchToCpu() {  // the GPU path failed or is slow on this machine: rebuild on the CPU (remembered)
+    rememberDelegate("CPU");
+    try { tasksSeg && tasksSeg.close(); } catch (_) {}
+    tasksSeg = null;
+    tasksLoading = false;
+    ensureTasksSegmenter();
+  }
 
   function loadImage(src) {
     return new Promise((resolve) => {
@@ -55,7 +80,7 @@ window.VirtualBgEngine = (() => {
       // CPU (WebAssembly SIMD): does not depend on the graphics driver (the GPU path stalled for seconds on
       // software-rendered browsers). Fed a small 320x180 frame (the model works at 256x256 anyway).
       return vision.ImageSegmenter.createFromOptions(fileset, {
-        baseOptions: { modelAssetPath: TASKS_MODEL, delegate: "CPU" },
+        baseOptions: { modelAssetPath: TASKS_MODEL, delegate: tasksDelegate },
         runningMode: "VIDEO", outputConfidenceMasks: true, outputCategoryMask: false,
       });
     })();
@@ -65,10 +90,12 @@ window.VirtualBgEngine = (() => {
       tasksSeg = await Promise.race([load, timeout]);
     } catch (_) {
       load.then((s) => { try { s && s.close(); } catch (_) {} }).catch(() => {});  // a late arrival is closed
+      if (tasksDelegate === "GPU") { tasksLoading = false; switchToCpu(); return; }  // GPU refused: try the CPU first
       tasksFailed = true;     // fall back to the legacy model
       ensureMediaPipe();
     }
     tasksLoading = false;
+    gpuProbe.n = 0; gpuProbe.sum = 0;
   }
 
   function dropTasksSegmenter() {
@@ -140,8 +167,9 @@ window.VirtualBgEngine = (() => {
   // The model's mask is a soft CONFIDENCE map: drawn as-is, every unsure pixel of the person (shirt, hair, dim
   // light) becomes partly transparent and the background shows through ("ghost", John 29 Nov). Harden it at the
   // mask's own small size (cheap): below LO -> background, above HI -> solid person, a short smooth ramp between.
-  const MASK_LO = 0.30, MASK_HI = 0.60;
-  const SMOOTH_NEW = 0.6;  // temporal smoothing: 60 % new mask, 40 % previous (stops edge flicker)
+  const MASK_LO = 0.35, MASK_HI = 0.62;
+  const SMOOTH_NEW = 0.6;  // temporal smoothing on CALM pixels: 60 % new mask, 40 % previous (stops edge flicker)
+  const MOVE_JUMP = 0.25;  // John 1 Dec: a pixel whose confidence jumped this much is moving: take the new mask (no trail)
   let maskChannel = null;  // 3 = alpha, 0 = red; chosen from the first informative mask
   let hardCanvas = null, hardCtx = null;
   let prevConf = null;     // previous smoothed confidence (Float32Array), same size as the mask
@@ -160,7 +188,8 @@ window.VirtualBgEngine = (() => {
     const d = img.data;
     const span = MASK_HI - MASK_LO;
     for (let i = 0, j = 0; i < conf.length; i++, j += 4) {
-      const c = SMOOTH_NEW * conf[i] + (1 - SMOOTH_NEW) * prevConf[i];
+      const nw = conf[i], pv = prevConf[i];
+      const c = (nw - pv > MOVE_JUMP || pv - nw > MOVE_JUMP) ? nw : SMOOTH_NEW * nw + (1 - SMOOTH_NEW) * pv;
       prevConf[i] = c;
       let t = (c - MASK_LO) / span;
       t = t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
@@ -204,6 +233,10 @@ window.VirtualBgEngine = (() => {
   let lastMask = null;
   let lastMaskAt = 0;
   let segSentAt = 0;
+  // John 1 Dec 'like Zoom': the frame the mask was computed from, so frame and mask always match (no ghost)
+  let pairFront = null, pairBack = null, pairBackCtx = null, lastPairFrame = null;
+  const PAIR_MAX_MS = 85;  // pair only when the model keeps up (>= ~12 masks a second); else live video + latest mask
+  function pairedMode() { return Boolean(tasksSeg && lastPairFrame && segInterval <= PAIR_MAX_MS); }
 
   function onSegResults(results) {
     if (mode === "none") return;
@@ -221,7 +254,7 @@ window.VirtualBgEngine = (() => {
     maskCtx.imageSmoothingQuality = "high";
     maskCtx.drawImage(lastMask, 0, 0, w, h);
     maskCtx.globalCompositeOperation = "source-in";
-    maskCtx.drawImage(srcVideo, 0, 0, w, h);
+    maskCtx.drawImage(pairedMode() ? lastPairFrame : srcVideo, 0, 0, w, h);
     maskCtx.restore();
     ctx.clearRect(0, 0, w, h);
     ctx.imageSmoothingEnabled = true;
@@ -278,15 +311,31 @@ window.VirtualBgEngine = (() => {
     // It runs on the page's own thread, so a slow machine (no GPU) must run it less often or the video stutters:
     // spend at most ~1/3 of the time in the model (fast GPU: ~15 runs/s; software-only: ~2-4 runs/s, video still smooth).
     const t0 = performance.now();
+    // keep a full-size copy of THIS frame: if the mask comes back, they are shown together (no ghost)
+    if (!pairBack || pairBack.width !== canvas.width || pairBack.height !== canvas.height) {
+      pairBack = document.createElement("canvas"); pairBack.width = canvas.width; pairBack.height = canvas.height;
+      pairFront = document.createElement("canvas"); pairFront.width = canvas.width; pairFront.height = canvas.height;
+      pairBackCtx = pairBack.getContext("2d"); lastPairFrame = null;
+    }
+    pairBackCtx.drawImage(srcVideo, 0, 0, pairBack.width, pairBack.height);
     tasksSeg.segmentForVideo(smallFrame(), now, (result) => {
       const m = result && result.confidenceMasks && result.confidenceMasks[0];
       if (!m) return;
       lastMask = maskFromConfidence(m.getAsFloat32Array(), m.width, m.height);
       lastMaskAt = performance.now();
+      const t = pairFront; pairFront = pairBack; pairBack = t; pairBackCtx = pairBack.getContext("2d");
+      lastPairFrame = pairFront;
     });
     const cost = performance.now() - t0;
     segCostMs = segCostMs ? 0.8 * segCostMs + 0.2 * cost : cost;
-    segInterval = Math.min(1000, Math.max(66, segCostMs * 3));
+    // a fast model runs on every drawing tick (24/s) so the paired picture stays fluid; a slow one backs off
+    segInterval = Math.min(1000, Math.max(segCostMs <= 14 ? 40 : 66, segCostMs * 3));
+    if (tasksDelegate === "GPU" && gpuProbe.n < 12) {  // judge the GPU on its 3rd-12th runs (the first ones warm up)
+      gpuProbe.n += 1;
+      if (gpuProbe.n > 2) gpuProbe.sum += cost;
+      if (gpuProbe.n === 12 && gpuProbe.sum / 10 > 45) switchToCpu();
+      else if (gpuProbe.n === 12) rememberDelegate("GPU");
+    }
   }
 
   function tick() {
@@ -300,7 +349,7 @@ window.VirtualBgEngine = (() => {
     if (tasksSeg) {
       if (now - lastSegAt >= segInterval) {
         lastSegAt = now;
-        try { runTasksSegmenter(now); } catch (_) { dropTasksSegmenter(); }
+        try { runTasksSegmenter(now); } catch (_) { if (tasksDelegate === "GPU") switchToCpu(); else dropTasksSegmenter(); }
       }
       return;
     }
@@ -334,6 +383,7 @@ window.VirtualBgEngine = (() => {
       bgImg = null;
     }
     lastMask = null;  // a new camera or background starts clean
+    lastPairFrame = null;
     maskChannel = null;
     prevConf = null;
     if (!srcVideo) {
@@ -378,6 +428,7 @@ window.VirtualBgEngine = (() => {
     status: () => ({ engine: tasksSeg ? "tasks" : segReady ? "legacy" : tasksLoading || segLoading ? "loading" : "none",
                      tasksFailed, haveMask: Boolean(lastMask), maskAgeMs: lastMask ? Math.round(performance.now() - lastMaskAt) : null,
                      segCostMs: Math.round(segCostMs), segIntervalMs: Math.round(segInterval),
+                     delegate: tasksDelegate, paired: pairedMode(),
                      videoReady: srcVideo ? srcVideo.readyState : -1, ticking: Boolean(timerId), lastSegAt: Math.round(lastSegAt) }),
   };
 })();

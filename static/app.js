@@ -1425,6 +1425,7 @@
   let reconnectTimer = null;
   function reconnectSoon(firstDrop) {
     const es = state.brand === "bh";
+    if (!firstDrop && !state.reconnect.on) return;  // the person left meanwhile: nothing to do
     if (firstDrop) {
       const now = Date.now();
       state.reconnectDrops = (state.reconnectDrops || []).filter((t) => now - t < 60000).concat(now);
@@ -1453,7 +1454,6 @@
     clearTimeout(reconnectTimer);
     reconnectTimer = setTimeout(() => {
       if (!state.reconnect.on || !$("callView").classList.contains("hidden")) return;
-      if (!$("waitingView").classList.contains("hidden")) return;  // an attempt is already waiting to be admitted
       if (state.ws && state.ws.readyState !== WebSocket.CLOSED) return;  // one attempt at a time
       startNewOrJoin(state.reconnect.asHost, { ...state.lastJoin, _retry: true }).catch(() => reconnectSoon(false));
     }, wait);

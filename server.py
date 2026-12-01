@@ -2736,6 +2736,13 @@ async def handle_create_room(request: web.Request) -> web.Response:
         passcode="" if code in MAIN_ROOMS.values() else str(data.get("passcode") or "").strip()[:32],
         waiting_room=bool(data.get("waitingRoom", True)),
     )
+    old = ROOMS.get(code)
+    if old and old.readmit_until and time.time() < old.readmit_until:
+        # the host re-opens a room everyone just dropped out of (tunnel blip): the same meeting continues, so its
+        # re-entry passes and lock carry over (re-check of 1f04b50, N1)
+        room.readmit = old.readmit
+        room.readmit_until = old.readmit_until
+        room.locked = old.locked
     ROOMS[code] = room
     return web.json_response({"room": room.summary(), "hostToken": room.host_token, "existing": False})
 

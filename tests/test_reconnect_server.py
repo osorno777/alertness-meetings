@@ -76,6 +76,11 @@ async def run() -> None:
             await g.close(); await j.close(); await asyncio.sleep(0.4)
             room = server.ROOMS[code]
             assert not room.peers and room.readmit_until > time.time(), "passes kept for the grace period"
+            # the host's browser re-opens the room first (POST /api/rooms), as the real client does
+            rr = await (await john.post(f"{base}/api/rooms", json={"title": "Culto", "code": code, "waitingRoom": True}, headers=BH)).json()
+            htok = rr["hostToken"]
+            room = server.ROOMS[code]
+            assert room.readmit and room.readmit_until > time.time(), "the re-opened room keeps the passes"
             j = await host()
             g, m = await guest(tok)
             assert m["type"] == "joined", m
