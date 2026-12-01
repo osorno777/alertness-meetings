@@ -36,3 +36,6 @@ os.environ["MEETINGS_AI_API_BASE"] = "http://127.0.0.1:9"
 # And the paid Bengali engines (v2.8a, 1 Dec): ElevenLabs Scribe and Google Translate keys are in the workspace .env.
 os.environ["MEETINGS_SCRIBE_API_BASE"] = "http://127.0.0.1:9"
 os.environ["MEETINGS_GOOGLE_MT_API_BASE"] = "http://127.0.0.1:9"
+# ... and route A is off unless a test turns it on itself (tests/test_route_a.py): local runs behave like CI
+os.environ["MEETINGS_SCRIBE_LANGS"] = "off"
+os.environ["MEETINGS_GOOGLE_MT_LANGS"] = "off"
