@@ -235,6 +235,7 @@
   const state = {
     brand: "alertness",
     tab: "home",
+    nsOn: true,  // background-noise filter (RNNoise); per device, remembered
     waitingRoomMode: false,  // John 30 Nov: Admit Directly by default; the host can choose the Waiting Room
     rawStream: null,       // raw getUserMedia camera+mic
     localStream: null,     // active outgoing stream (audio + possibly VBG-processed video)
@@ -651,7 +652,8 @@
     }
     try {
       const constraints = {
-        audio: state.selectedMicId ? { deviceId: { exact: state.selectedMicId } } : true,
+        audio: { ...(state.selectedMicId ? { deviceId: { exact: state.selectedMicId } } : {}),
+                 echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         video: state.selectedCamId ? { deviceId: { exact: state.selectedCamId }, width: { ideal: 1280 }, height: { ideal: 720 } } : { width: { ideal: 1280 }, height: { ideal: 720 } },
       };
       const stream = await navigator.mediaDevices.getUserMedia(constraints);
@@ -677,10 +679,10 @@
   async function rebuildLocalOutgoingStream() {
     const tracks = [];
     if (state.rawStream) {
-      state.rawStream.getAudioTracks().forEach((t) => {
-        t.enabled = !state.muted;
-        tracks.push(t);
-      });
+      state.rawStream.getAudioTracks().forEach((t) => { t.enabled = !state.muted; });
+      const rawA = state.rawStream.getAudioTracks()[0];
+      const outA = rawA ? await nsTrack(rawA) : null;  // background noise removed (RNNoise) when the switch is on
+      if (outA) { outA.enabled = !state.muted; tracks.push(outA); }
     }
     let vidTrack = null;
     if (state.rawStream && state.rawStream.getVideoTracks().length) {
@@ -709,8 +711,8 @@
         if (sender.track && sender.track.kind === "video" && vidTrack) {
           sender.replaceTrack(vidTrack).catch(() => {});
         }
-        if (sender.track && sender.track.kind === "audio" && state.rawStream?.getAudioTracks()[0]) {
-          sender.replaceTrack(state.rawStream.getAudioTracks()[0]).catch(() => {});
+        if (sender.track && sender.track.kind === "audio" && state.localStream.getAudioTracks()[0]) {
+          sender.replaceTrack(state.localStream.getAudioTracks()[0]).catch(() => {});
         }
       }
     }
@@ -734,9 +736,11 @@
       `<button type="button" class="pop-item${d.deviceId === state.selectedCamId ? " selected" : ""}" data-cam="${escapeHtml(d.deviceId)}">${escapeHtml(d.label || `Camera ${i + 1}`)}</button>`
     ).join("") || `<div class="muted" style="padding:6px;">No camera</div>`;
 
-    $("popMicList").innerHTML = mics.map((d, i) =>
+    $("popMicList").innerHTML = (mics.map((d, i) =>
       `<button type="button" class="pop-item${d.deviceId === state.selectedMicId ? " selected" : ""}" data-mic="${escapeHtml(d.deviceId)}">${escapeHtml(d.label || `Microphone ${i + 1}`)}</button>`
-    ).join("") || `<div class="muted" style="padding:6px;">No microphone</div>`;
+    ).join("") || `<div class="muted" style="padding:6px;">No microphone</div>`)
+      + `<button type="button" class="pop-item" id="popMicNs" data-ns="1"></button>`;
+    nsRenderItem();
   }
 
   function updatePreviewUI() {
@@ -749,6 +753,67 @@
     $("btnPreCam").classList.toggle("off", state.videoOff);
     $("btnPreCam").textContent = state.videoOff ? "🚫" : "📷";
     $("btnPreVbg").classList.toggle("active", state.vbgMode !== "none");
+  }
+
+  // ==================== NOISE SUPPRESSION (v2.6i, John 30 Nov: fan noise from a notebook) ====================
+  const NS = { ctx: null, node: null, src: null, track: null, rawId: "", wasm: null, waitGesture: false };
+  function nsLoadPref() { try { return localStorage.getItem("meetings_ns") !== "0"; } catch (_) { return true; } }
+  function nsStop() {
+    try { NS.node && NS.node.port.postMessage("destroy"); } catch (_) {}
+    try { NS.src && NS.src.disconnect(); } catch (_) {}
+    try { NS.track && NS.track.stop(); } catch (_) {}
+    try { NS.ctx && NS.ctx.close(); } catch (_) {}
+    NS.ctx = NS.node = NS.src = NS.track = null; NS.rawId = "";
+  }
+  async function nsTrack(raw) {
+    if (!state.nsOn || typeof AudioWorkletNode === "undefined") { nsStop(); return raw; }
+    if (NS.track && NS.rawId === raw.id && NS.track.readyState === "live" && NS.ctx && NS.ctx.state === "running") return NS.track;
+    nsStop();
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
+      if (ctx.state !== "running") { try { await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 400))]); } catch (_) {} }
+      if (ctx.state !== "running") {  // no click yet on this page: plain microphone now, filter after the first click
+        ctx.close().catch(() => {});
+        if (!NS.waitGesture) {
+          NS.waitGesture = true;
+          document.addEventListener("pointerdown", () => { NS.waitGesture = false; rebuildLocalOutgoingStream(); }, { once: true, capture: true });
+        }
+        return raw;
+      }
+      if (!NS.wasm) {
+        const simd = WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]));
+        const r = await fetch(`/static/vendor/rnnoise/${simd ? "rnnoise_simd" : "rnnoise"}.wasm?v=042`);
+        if (!r.ok) throw new Error("wasm");
+        NS.wasm = await r.arrayBuffer();
+      }
+      await ctx.audioWorklet.addModule("/static/vendor/rnnoise/rnnoiseWorklet.js?v=042");
+      const src = ctx.createMediaStreamSource(new MediaStream([raw]));
+      const node = new AudioWorkletNode(ctx, "@sapphi-red/web-noise-suppressor/rnnoise",
+        { processorOptions: { maxChannels: 1, wasmBinary: NS.wasm.slice(0) } });
+      const dest = ctx.createMediaStreamDestination();
+      src.connect(node).connect(dest);
+      Object.assign(NS, { ctx, node, src, rawId: raw.id, track: dest.stream.getAudioTracks()[0] });
+      return NS.track || raw;
+    } catch (_) {
+      nsStop();
+      return raw;  // never silence: the plain microphone
+    }
+  }
+  async function nsSet(on) {
+    state.nsOn = Boolean(on);
+    try { localStorage.setItem("meetings_ns", state.nsOn ? "1" : "0"); } catch (_) {}
+    if ($("chkNoise")) $("chkNoise").checked = state.nsOn;
+    await rebuildLocalOutgoingStream();
+    nsRenderItem();
+    const es = state.brand === "bh";
+    toast(state.nsOn ? (es ? "🔇 Ruido de fondo: se quita" : "🔇 Background noise: removed")
+                     : (es ? "Ruido de fondo: sin filtro" : "Background noise: not filtered"));
+  }
+  function nsRenderItem() {
+    const es = state.brand === "bh";
+    const b = $("popMicNs");
+    if (b) b.textContent = `${state.nsOn ? "✓" : "○"} ${es ? "Quitar ruido de fondo (ventilador, teclado)" : "Remove background noise (fan, keyboard)"}`;
+    if ($("lblNoise")) $("lblNoise").textContent = es ? "Quitar ruido de fondo" : "Remove background noise";
   }
 
   function renderVbgChoices() {
@@ -1224,6 +1289,7 @@
         wantsPresent: state.brand === "bh" && Boolean($("chkWantsPresent")?.checked) && !state.hostAuthed,
         waitingRoom: joinCfg.waitingRoom,
         hostToken: joinCfg.hostToken,
+        rejoinToken: (() => { try { return localStorage.getItem(`meetings_rejoin_${joinCfg.code}`) || localStorage.getItem("meetings_rejoin_last") || ""; } catch (_) { return ""; } })(),
         muted: state.muted,
         videoOff: state.videoOff,
         vbg: state.vbgMode,
@@ -1304,6 +1370,7 @@
         state.waitingForHost = false;
         state.myPeerId = msg.peerId;
         state.room = msg.room;
+        try { if (msg.rejoinToken) { localStorage.setItem(`meetings_rejoin_${msg.room.code}`, msg.rejoinToken); localStorage.setItem("meetings_rejoin_last", msg.rejoinToken); } } catch (_) {}
         state.isHost = Boolean(msg.isHost);
         state.isCoHost = Boolean(msg.isCoHost);
         state.canPresent = Boolean(msg.canPresent || msg.isHost || msg.isCoHost);
@@ -3865,6 +3932,7 @@
       }
       if (t.dataset.cam) { state.selectedCamId = t.dataset.cam; closeAllPopovers(); initPreviewMedia(); return; }
       if (t.dataset.mic) { state.selectedMicId = t.dataset.mic; closeAllPopovers(); initPreviewMedia(); return; }
+      if (t.dataset.ns) { closeAllPopovers(); nsSet(!state.nsOn); return; }
       if (t.dataset.pDm) {
         openPanel("chat");
         const sel = $("selChatTarget");
@@ -4311,6 +4379,9 @@
     const initBrand = BRANDS[qb === "aai" ? "alertness" : qb] ? (qb === "aai" ? "alertness" : qb) : state.siteBrand;
     const initRoom = params.get("room") || "";
     const savedName = (() => { try { return localStorage.getItem("meetings_name"); } catch (_) { return ""; } })();
+    state.nsOn = nsLoadPref();
+    if ($("chkNoise")) { $("chkNoise").checked = state.nsOn; $("chkNoise").addEventListener("change", (e) => nsSet(e.target.checked)); }
+    nsRenderItem();
     try {  // the background this person chose last time on this device (John 30 Nov)
       const vb = localStorage.getItem("meetings_vbg") || "";
       const eng = window.VirtualBgEngine;

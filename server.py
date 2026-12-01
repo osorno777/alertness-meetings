@@ -1555,6 +1555,7 @@ class Peer:
     cap_ticket: str = field(default_factory=lambda: secrets.token_urlsafe(18))  # authorises this person's audio posts
     cap_bucket: Any = None
     cap_audio: Any = None
+    rejoin_token: str = ""       # re-entry pass for this meeting (John 30 Nov: admitted people skip the waiting room)
 
     def public_info(self, room: Room) -> dict[str, Any]:
         return {
@@ -1606,7 +1607,8 @@ class Room:
     presenter_ids: set[str] = field(default_factory=set)
     created_at: float = field(default_factory=time.time)
     empty_since: float = 0.0  # when the room last became empty (media purge ages from here)
-    host_capable: set = field(default_factory=set)  # peers that joined with the host login (eligible to take the seat)
+    host_capable: set = field(default_factory=set)
+    readmit: dict = field(default_factory=dict)  # re-entry pass -> issued at (admitted once = no waiting room again)  # peers that joined with the host login (eligible to take the seat)
     peers: dict[str, Peer] = field(default_factory=dict)
     waiting: dict[str, Peer] = field(default_factory=dict)
     chat: list[dict[str, Any]] = field(default_factory=list)
@@ -1701,6 +1703,15 @@ async def notify_host_waiting(room: Room) -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+READMIT_MAX = 400
+READMIT_SEC = 12 * 3600
+
+
+def readmit_ok(room: Room, token: Any) -> bool:
+    t = str(token or "")[:40]
+    return bool(t) and time.time() - room.readmit.get(t, 0.0) < READMIT_SEC
+
+
 async def admit_peer_to_room(room: Room, peer: Peer, make_host: bool = False, ice: list | None = None) -> None:
     # The TURN credential is made BEFORE the peer becomes visible: nobody may see 'peer_joined' for someone whose own
     # 'joined' (with the current peer list) has not been sent yet (cold review of cf0da24, HIGH).
@@ -1725,6 +1736,12 @@ async def admit_peer_to_room(room: Room, peer: Peer, make_host: bool = False, ic
         room.cohost_ids.discard(peer.peer_id)
     elif room.mute_on_entry:
         peer.muted = True
+    if not peer.rejoin_token:
+        peer.rejoin_token = secrets.token_urlsafe(18)
+        room.readmit[peer.rejoin_token] = time.time()
+        if len(room.readmit) > READMIT_MAX:
+            for k in sorted(room.readmit, key=room.readmit.get)[:len(room.readmit) - READMIT_MAX]:
+                room.readmit.pop(k, None)
     existing = [p.public_info(room) for p in room.peers.values()]
     room.peers[peer.peer_id] = peer
     is_host = peer.peer_id == room.host_id
@@ -1740,6 +1757,7 @@ async def admit_peer_to_room(room: Room, peer: Peer, make_host: bool = False, ic
         "hostToken": room.host_token if is_host else None,
         "presenterToken": room.presenter_token if can_pres else None,
         "modToken": room.mod_token if room.is_moderator(peer.peer_id) else None,
+        "rejoinToken": peer.rejoin_token,
         "captions": captions_state(room),
         "capTicket": peer.cap_ticket,
         "peers": existing,
@@ -2949,7 +2967,9 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 # only the heavy voice/video notes share one allowance per address and room, sized for a few people.
                 media_bucket = _shared_bucket(("media", ip, room.code), MEDIA_NOTE_PER_SEC * 4, MEDIA_NOTE_BURST * 4)
                 # Waiting room holds guests even when no host is online yet (they are admitted when one arrives).
-                if not is_host and room.waiting_room:
+                if readmit_ok(room, data.get("rejoinToken")):
+                    peer.rejoin_token = str(data.get("rejoinToken"))[:40]  # back in this meeting: no waiting room again
+                if not is_host and room.waiting_room and not peer.rejoin_token:
                     room.waiting[peer_id] = peer
                     await send_json(ws, {"type": "waiting", "peerId": peer_id, "room": room.summary()})
                     await notify_host_waiting(room)
@@ -3421,6 +3441,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 target = current_room.peers.get(str(data.get("peerId") or ""))
                 # Nobody (including a Co-Host) can kick the Primary Host
                 if target and target.peer_id != peer_id and target.peer_id != current_room.host_id:
+                    current_room.readmit.pop(target.rejoin_token, None)  # removed: the waiting room applies again
                     await send_json(target.ws, {"type": "kicked"})
                     await target.ws.close()
 

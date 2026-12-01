@@ -1,0 +1,1 @@
+@sapphi-red/web-noise-suppressor 0.4.2 (MIT): dist/rnnoise/workletProcessor.js -> rnnoiseWorklet.js, dist/rnnoise.wasm, dist/rnnoise_simd.wasm. RNNoise (xiph, BSD) via shiguredo/rnnoise-wasm.
