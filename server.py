@@ -1788,7 +1788,7 @@ def save_db(d: dict[str, Any]) -> None:
 # --- RSVP: Yes / No / Maybe per scheduled meeting and occurrence (John 1 Dec 2026) --------------------------
 RSVP_ANSWERS = ("yes", "no", "maybe")
 RSVP_MAX_PER_OCC = 400        # answers kept for one meeting date
-RSVP_KEEP_DAYS = 120          # older meeting dates are dropped
+RSVP_KEEP_DAYS = 14           # older meeting dates are dropped (re-check 35d1e8f: 120 days filled the global cap)
 RSVP_PER_SEC = 1.0 / 6.0      # answers per address: one every 6 s on average ...
 RSVP_BURST = 8.0              # ... after a burst of 8
 RSVP_PER_ADDR = 40            # answers one address may add for one meeting date (a church Wi-Fi shares one address)
@@ -1802,7 +1802,8 @@ def _clean_text(v: Any, n: int) -> str:
     if not isinstance(v, str):
         return ""
     v = v.encode("utf-8", "replace").decode("utf-8", "replace")
-    v = "".join(c for c in v if unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co", "Cn"))
+    v = re.sub(r"[\t\r\n]+", " ", v)
+    v = "".join(c for c in v if c in "\u200c\u200d" or unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co", "Cn"))
     return re.sub(r"\s+", " ", v).strip()[:n]
 
 
@@ -1953,7 +1954,9 @@ async def handle_rsvp_post(request: web.Request) -> web.Response:
     tok = tok[:40]
     addr = hashlib.sha256(("rsvp|" + ip).encode()).hexdigest()[:12]  # the address itself is never stored
     if not (tok and tok in entries):
-        if len(entries) >= RSVP_MAX_PER_OCC or sum(len(v) for v in data_all.values()) >= RSVP_MAX_TOTAL:
+        today = datetime.date.today().isoformat()
+        live = sum(len(v) for k, v in data_all.items() if k.split("|", 1)[-1] >= today)  # past dates never block
+        if len(entries) >= RSVP_MAX_PER_OCC or live >= RSVP_MAX_TOTAL:
             return web.json_response({"error": "full"}, status=429)
         if sum(1 for e in entries.values() if isinstance(e, dict) and e.get("a") == addr) >= RSVP_PER_ADDR:
             return web.json_response({"error": "too_many_from_address"}, status=429)
@@ -2061,6 +2064,7 @@ class Room:
     empty_since: float = 0.0  # when the room last became empty (media purge ages from here)
     host_capable: set = field(default_factory=set)
     readmit: dict = field(default_factory=dict)  # re-entry pass -> (issued at, name casefold); admitted = no waiting again
+    readmit_until: float = 0.0   # the room emptied: passes still valid until then (a whole-room drop, review 738d1ff)
     cap_status_pending: bool = False  # a hosts' subtitle-view update is already scheduled (John 1 Dec)
     cap_status_last: Any = None       # the last subtitle view sent to the hosts
     peers: dict[str, Peer] = field(default_factory=dict)
@@ -2162,6 +2166,10 @@ READMIT_SEC = 12 * 3600
 
 
 def readmit_ok(room: Room, token: Any) -> bool:
+    if room.readmit_until and time.time() > room.readmit_until:
+        room.readmit.clear()  # the meeting really is over: the next one starts with the waiting room again
+        room.readmit_until = 0.0
+        return False
     t = str(token or "")[:40]
     v = room.readmit.get(t) if t else None
     return bool(v) and time.time() - v[0] < READMIT_SEC
@@ -2201,6 +2209,7 @@ async def admit_peer_to_room(room: Room, peer: Peer, make_host: bool = False, ic
                 room.readmit.pop(k, None)
     existing = [p.public_info(room) for p in room.peers.values()]
     room.peers[peer.peer_id] = peer
+    room.readmit_until = 0.0  # someone is back: the passes stay valid for the meeting
     is_host = peer.peer_id == room.host_id
     is_cohost = peer.peer_id in room.cohost_ids
     can_pres = room.can_present(peer.peer_id)
@@ -2793,11 +2802,14 @@ async def handle_delete_schedule(request: web.Request) -> web.Response:
     before = len(db["schedules"])
     db["schedules"] = [s for s in db["schedules"] if s.get("id") != sid]
     save_db(db)
-    rs = _rsvp_load()
-    if any(k.startswith(sid + "|") for k in rs):
-        for k in [k for k in rs if k.startswith(sid + "|")]:
-            rs.pop(k, None)
-        _rsvp_save()
+    try:
+        rs = _rsvp_load()
+        if any(k.startswith(sid + "|") for k in rs):
+            for k in [k for k in rs if k.startswith(sid + "|")]:
+                rs.pop(k, None)
+            _rsvp_save()
+    except Exception:
+        pass  # the schedule is gone either way; old answers expire after RSVP_KEEP_DAYS
     return web.json_response({"deleted": before != len(db["schedules"])})
 
 
@@ -3421,7 +3433,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 # its holder goes through the entry password, passcode and waiting room like any guest.
                 is_host = ws_host_now() or (token_ok and room.host_id not in room.peers)
                 if not is_host:
-                    if room.locked:
+                    if room.locked and not readmit_ok(room, data.get("rejoinToken")):  # a dropped participant may return
                         await send_json(ws, {"type": "error", "code": "room_locked"})
                         continue
                     # Guest entry password of the ROOM's brand (BH rooms: the BH one; AAI/AB rooms: theirs). From .env only.
@@ -3617,8 +3629,11 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
 
             elif mtype == "rsvp_list_get":
                 if current_room.is_moderator(peer_id):
-                    lists = [rsvp_report(x, next_occurrence(x)) for x in load_db()["schedules"]
-                             if x.get("code") == current_room.code and x.get("brand") == current_room.brand]
+                    try:  # an unreadable rsvp.json must never drop the host's connection (re-check 35d1e8f)
+                        lists = [rsvp_report(x, next_occurrence(x)) for x in load_db()["schedules"]
+                                 if x.get("code") == current_room.code and x.get("brand") == current_room.brand]
+                    except Exception:
+                        lists = []
                     await send_json(ws, {"type": "rsvp_list", "lists": lists})
 
             elif mtype == "cap_status_get":
@@ -4171,7 +4186,8 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     current_room.spotlight_id = None
                 if not current_room.peers and not current_room.waiting:
                     current_room.empty_since = time.time()
-                    current_room.readmit.clear()  # the meeting is over: the next one starts with the waiting room again
+                    # John 1 Dec: a tunnel blip empties the room for a few seconds; passes stay valid 15 min, then go
+                    current_room.readmit_until = time.time() + 15 * 60
                     # Drop in-memory chat and whiteboard immediately when the room empties
                     current_room.chat.clear()
                     current_room.wb_strokes.clear()

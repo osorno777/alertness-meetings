@@ -115,7 +115,7 @@ async def run() -> None:
             ok2 = await anon.post(f"{base}/api/schedules/{SID}/rsvp", json={"name": "Inocente", "answer": "yes"}, headers=BH)
             assert ok2.status == 200, "a later answer must still save"
             assert (await anon.post(f"{base}/api/schedules/{SID}/rsvp", json={"name": ["a", "b"], "answer": "yes"}, headers=BH)).status == 400
-            assert b"\\ud800" not in server._rsvp_file().read_bytes() or True
+            assert server._rsvp_file().read_bytes().isascii(), "rsvp.json is written ASCII-escaped"
             print("[PASS] a missing name, an unknown answer, an unknown meeting or a list as name is refused; a bad character cannot break saving"); n += 1
             # 4. the list: host only
             assert (await anon.get(f"{base}/api/schedules/{SID}/rsvps", headers=BH)).status == 401

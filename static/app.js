@@ -1107,7 +1107,10 @@
       rsvpAskOpen(sid);  // the answer window asks for the name
       return false;
     }
-    if (rsvpBusy.has(sid)) return false;  // a double tap must not create two answers (review e80b3ba)
+    if (rsvpBusy.has(sid)) {  // a double tap must not create two answers (review e80b3ba)
+      toast(es ? "Guardando tu respuesta… inténtalo de nuevo en un segundo." : "Saving your answer… try again in a second.", 2500);
+      return false;
+    }
     rsvpBusy.add(sid);
     let r = null, d = {};
     try {
@@ -1423,8 +1426,17 @@
   function reconnectSoon(firstDrop) {
     const es = state.brand === "bh";
     if (firstDrop) {
-      state.reconnect = { on: true, tries: 0, asHost: Boolean(state.isHost && state.hostAuthed) };
-      teardownCall(false);  // the local camera/microphone stay on; the call screen comes back when joined again
+      const now = Date.now();
+      state.reconnectDrops = (state.reconnectDrops || []).filter((t) => now - t < 60000).concat(now);
+      const lost = { rec: Boolean(state.recActive), live: Boolean(state.liveActive), share: Boolean(state.sharing) };
+      state.reconnect = { on: true, tries: 0, asHost: Boolean(state.isHost && state.hostAuthed), lost };
+      teardownCall(false, true);  // the local camera/microphone stay on; the call screen comes back when joined again
+      if (state.reconnectDrops.length > 5) {  // flapping: stop and let the person decide (review 738d1ff)
+        reconnectStop();
+        $("lobbyError").textContent = es ? "La conexión se corta repetidamente. Revisa tu internet y toca Unirse." : "The connection keeps dropping. Check your internet and tap Join.";
+        $("lobbyError").classList.remove("hidden");
+        return;
+      }
       toast(es ? "Se perdió la conexión. Reconectando…" : "Connection lost. Reconnecting…", 5000);
     }
     const r = state.reconnect;
@@ -1441,13 +1453,15 @@
     clearTimeout(reconnectTimer);
     reconnectTimer = setTimeout(() => {
       if (!state.reconnect.on || !$("callView").classList.contains("hidden")) return;
-      startNewOrJoin(state.reconnect.asHost, { ...state.lastJoin, _retry: true });
+      if (!$("waitingView").classList.contains("hidden")) return;  // an attempt is already waiting to be admitted
+      if (state.ws && state.ws.readyState !== WebSocket.CLOSED) return;  // one attempt at a time
+      startNewOrJoin(state.reconnect.asHost, { ...state.lastJoin, _retry: true }).catch(() => reconnectSoon(false));
     }, wait);
   }
   function reconnectStop() {
     clearTimeout(reconnectTimer);
     if (state.reconnect.on) $("lobbyError").classList.add("hidden");
-    state.reconnect = { on: false, tries: 0, asHost: false };
+    state.reconnect = { on: false, tries: 0, asHost: false, lost: null };
   }
 
   async function startNewOrJoin(isCreate, overrideCfg = null) {
@@ -1479,16 +1493,25 @@
 
     let hostToken = null;
     if (isCreate) {
-      const res = await fetch("/api/rooms", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ brand: state.brand, title, code, passcode, waitingRoom }),
-      });
-      if (res.status === 401) {
+      let res = null, data = null;
+      try {
+        res = await fetch("/api/rooms", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ brand: state.brand, title, code, passcode, waitingRoom }),
+        });
+        if (res.status !== 401) data = await res.json();
+      } catch (_) { data = null; }
+      if (res && res.status === 401) {
+        reconnectStop();
         promptHostLogin(() => startNewOrJoin(true, overrideCfg));
         return;
       }
-      const data = await res.json();
+      if (!data || !data.room) {  // the internet / tunnel is still down (review 738d1ff: the host stayed stuck)
+        if (state.reconnect.on) reconnectSoon(false);
+        else toast(state.brand === "bh" ? "No se pudo abrir la reunión. Revisa tu conexión." : "Could not open the meeting. Check your connection.", 5000);
+        return;
+      }
       code = data.room.code;
       hostToken = data.hostToken || null;
       if (hostToken) sessionStorage.setItem(`htok_${code}`, hostToken);
@@ -1496,12 +1519,14 @@
       hostToken = sessionStorage.getItem(`htok_${code}`) || null;
     }
 
-    if (!state.localStream) await initPreviewMedia();
+    if (!state.localStream) { try { await initPreviewMedia(); } catch (_) {} }
     connectRoomWs({ code, name, title, passcode, waitingRoom, hostToken });
   }
 
   function connectRoomWs(joinCfg) {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const old = state.ws;  // never two sockets at once (review 738d1ff: ghost duplicate participant)
+    if (old) { state.ws = null; old.onclose = null; old.onmessage = null; try { old.close(); } catch (_) {} }
     const ws = new WebSocket(`${proto}//${location.host}/ws`);
     state.ws = ws;
 
@@ -1525,15 +1550,17 @@
     };
 
     ws.onmessage = async (ev) => {
+      if (state.ws !== ws) return;  // a replaced socket says nothing any more
       const msg = JSON.parse(ev.data);
       await handleWsMessage(msg);
     };
 
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       const inCall = !$("callView").classList.contains("hidden");
+      if (ev && ev.code === 1008 && state.ws === ws) reconnectStop();  // a policy close (flooding): do not come back
       // John 1 Dec: an UNEXPECTED drop (this socket is still the current one: leave/kick/end clear state.ws first)
       // reconnects by itself instead of throwing everyone out
-      if (state.ws === ws && (inCall || state.reconnect.on) && state.lastJoin) {
+      if (state.ws === ws && !(ev && ev.code === 1008) && (inCall || state.reconnect.on) && state.lastJoin) {
         reconnectSoon(inCall);
         return;
       }
@@ -1550,6 +1577,11 @@
     if (msg.type !== "error" || msg.code !== "room_not_found") state.waitingForHost = false;
     switch (msg.type) {
       case "error":
+        if (state.reconnect.on && ["room_full", "too_many_attempts", "room_not_found"].includes(msg.code)) {
+          // transient after a drop (the old peer is still being reaped, the room is re-opening): keep reconnecting
+          if (state.ws) { try { state.ws.close(); } catch (_) {} }
+          break;
+        }
         if (msg.code !== "room_not_found") { state.waitingForHost = false; if (state.reconnect.on) reconnectStop(); }
         if (msg.code === "room_not_found" && !state.hostAuthed && state.lastJoin) {
           state.waitingForHost = true;
@@ -1614,7 +1646,15 @@
         state.modToken = msg.modToken || null;
         state.capTicket = msg.capTicket || null;
         state.capCapSent = null; state.capStatAsked = false; state.capStat = new Map(); state.capLive = new Map(); state.capHeard = new Map();
-        if (state.reconnect.on) { reconnectStop(); toast(state.brand === "bh" ? "✅ Reconectado" : "✅ Reconnected", 3000); }
+        if (state.reconnect.on) {
+          const lost = state.reconnect.lost || {};
+          reconnectStop();
+          const es = state.brand === "bh";
+          const what = [lost.rec ? (es ? "la grabación" : "the recording") : "", lost.live ? (es ? "la transmisión en vivo" : "the live stream") : "",
+                        lost.share ? (es ? "la pantalla compartida" : "screen sharing") : ""].filter(Boolean).join(", ");
+          toast(what ? (es ? `✅ Reconectado. Se detuvo ${what}: vuelve a iniciarla.` : `✅ Reconnected. ${what} stopped: start it again.`)
+                     : (es ? "✅ Reconectado" : "✅ Reconnected"), what ? 12000 : 3000);
+        }
         if (msg.captions) state.captions = msg.captions;
         state.slides = Array.isArray(msg.slides) ? msg.slides : [];
         state.activeSlide = msg.activeSlide || null;
@@ -4037,8 +4077,8 @@
     else armBackGuard();
   });
 
-  function teardownCall(sendLeave = true) {
-    if (sendLeave) reconnectStop();  // the person chose to leave
+  function teardownCall(sendLeave = true, keepReconnect = false) {
+    if (!keepReconnect) reconnectStop();  // left, removed, denied, ended: no more reconnecting (review 738d1ff)
     try { proy.idx = -1; proy.slides = []; $("proyCtl").classList.add("hidden"); if (camState.showing) camStopShowing(false); } catch (_) {}
     if (state.backGuard) { state.backGuard = false; try { history.back(); } catch (_) {} }
     state.waitingForHost = false;

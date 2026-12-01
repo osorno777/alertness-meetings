@@ -83,6 +83,20 @@ def main() -> None:
                 host.wait_for_selector("#callView:not(.hidden)", timeout=20000)
                 host.wait_for_function("() => (document.querySelector('.video-tile.local .tile-label') || {}).textContent.includes('\u2605')", timeout=15000)
                 print("[PASS] the host reconnects and is still the host")
+
+                # 5. review 738d1ff: the host drops while the server cannot be reached (tunnel still down): the
+                #    re-open request fails a few times, the retries keep going, and the host gets back
+                host.route("**/api/rooms", lambda route: route.abort())
+                n = host.evaluate("() => window.__wss.length")
+                host.evaluate("() => window.__wss[window.__wss.length - 1].close()")
+                host.wait_for_selector("#homeView:not(.hidden)", timeout=8000)
+                host.wait_for_timeout(5000)  # attempts 1-3 fail while the 'server' is unreachable
+                assert host.locator("#callView").is_hidden()
+                assert "Reconect" in host.inner_text("#lobbyError"), host.inner_text("#lobbyError")
+                host.unroute("**/api/rooms")
+                host.wait_for_selector("#callView:not(.hidden)", timeout=30000)
+                host.wait_for_function("() => (document.querySelector('.video-tile.local .tile-label') || {}).textContent.includes('\\u2605')", timeout=15000)
+                print("[PASS] a host whose first retries fail (server unreachable) keeps retrying and gets back as host")
                 assert not errs, errs
                 b.close()
         finally:
