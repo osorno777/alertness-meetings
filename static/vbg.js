@@ -37,27 +37,39 @@ window.VirtualBgEngine = (() => {
   const TASKS_MODEL = "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/1/selfie_segmenter.tflite";
   // John 1 Dec ('like Zoom'): run the model on the graphics chip when there is a real one (fast enough to pair every
   // frame with its own mask); software-rendered browsers (SwiftShader etc.) and a GPU that proves slow use the CPU.
-  let tasksDelegate = (() => { try { return localStorage.getItem("meetings_vbg_delegate") || ""; } catch (_) { return ""; } })();
-  if (tasksDelegate !== "CPU" && tasksDelegate !== "GPU") tasksDelegate = hasRealGpu() ? "GPU" : "CPU";
-  const gpuProbe = { n: 0, sum: 0 };
+  let tasksDelegate = "";   // decided lazily on first use (review 696e9fe: no WebGL probe for every visitor)
+  const gpuProbe = { n: 0, sum: 0, masks: 0 };
 
   function hasRealGpu() {
     try {
-      const gl = document.createElement("canvas").getContext("webgl2") || document.createElement("canvas").getContext("webgl");
+      const cv = document.createElement("canvas");
+      const gl = cv.getContext("webgl2") || cv.getContext("webgl");
       if (!gl) return false;
       const ext = gl.getExtension("WEBGL_debug_renderer_info");
-      const r = String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER) || "");
+      const r = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || "") : "";
+      const lose = gl.getExtension("WEBGL_lose_context");
+      if (lose) lose.loseContext();
+      if (!ext) return false;  // no renderer info (privacy browsers): assume software, use the CPU
       return !/swiftshader|software|llvmpipe|basic render|microsoft basic/i.test(r);
     } catch (_) { return false; }
   }
 
+  function pickDelegate() {
+    if (tasksDelegate) return tasksDelegate;
+    let d = "";
+    try { d = localStorage.getItem("meetings_vbg_delegate") || ""; } catch (_) {}
+    tasksDelegate = d === "CPU" || d === "GPU" ? d : (hasRealGpu() ? "GPU" : "CPU");
+    return tasksDelegate;
+  }
+
   function rememberDelegate(d) { tasksDelegate = d; try { localStorage.setItem("meetings_vbg_delegate", d); } catch (_) {} }
 
-  function switchToCpu() {  // the GPU path failed or is slow on this machine: rebuild on the CPU (remembered)
-    rememberDelegate("CPU");
+  function switchToCpu(remember) {  // the GPU path failed or is slow: rebuild on the CPU (remembered only if it is the GPU's fault)
+    if (remember) rememberDelegate("CPU"); else tasksDelegate = "CPU";
     try { tasksSeg && tasksSeg.close(); } catch (_) {}
     tasksSeg = null;
     tasksLoading = false;
+    segCostMs = 0; segInterval = 66; lastPairFrame = null; pairOn = false;
     ensureTasksSegmenter();
   }
 
@@ -74,6 +86,7 @@ window.VirtualBgEngine = (() => {
   async function ensureTasksSegmenter() {
     if (tasksSeg || tasksLoading || tasksFailed) return;
     tasksLoading = true;
+    pickDelegate();
     const load = (async () => {
       const vision = await import(`${TASKS_BASE}/vision_bundle.mjs`);
       const fileset = await vision.FilesetResolver.forVisionTasks(`${TASKS_BASE}/wasm`);
@@ -90,12 +103,12 @@ window.VirtualBgEngine = (() => {
       tasksSeg = await Promise.race([load, timeout]);
     } catch (_) {
       load.then((s) => { try { s && s.close(); } catch (_) {} }).catch(() => {});  // a late arrival is closed
-      if (tasksDelegate === "GPU") { tasksLoading = false; switchToCpu(); return; }  // GPU refused: try the CPU first
+      if (tasksDelegate === "GPU") { tasksLoading = false; switchToCpu(false); return; }  // load failed (network?): CPU this time only
       tasksFailed = true;     // fall back to the legacy model
       ensureMediaPipe();
     }
     tasksLoading = false;
-    gpuProbe.n = 0; gpuProbe.sum = 0;
+    gpuProbe.n = 0; gpuProbe.sum = 0; gpuProbe.masks = 0;
   }
 
   function dropTasksSegmenter() {
@@ -147,11 +160,11 @@ window.VirtualBgEngine = (() => {
     bc.drawImage(bgImg, dx, dy, dw, dh);
   }
 
-  function drawBackground(c, w, h, preset) {
+  function drawBackground(c, w, h, preset, frame = null) {
     if (preset.kind === "blur") {
       c.save();
       c.filter = `blur(${preset.px || 12}px)`;
-      c.drawImage(srcVideo, -12, -12, w + 24, h + 24);
+      c.drawImage(frame || srcVideo, -12, -12, w + 24, h + 24);
       c.restore();
     } else if (preset.kind === "color") {
       c.fillStyle = preset.color || "#0d1f36";
@@ -235,8 +248,15 @@ window.VirtualBgEngine = (() => {
   let segSentAt = 0;
   // John 1 Dec 'like Zoom': the frame the mask was computed from, so frame and mask always match (no ghost)
   let pairFront = null, pairBack = null, pairBackCtx = null, lastPairFrame = null;
-  const PAIR_MAX_MS = 85;  // pair only when the model keeps up (>= ~12 masks a second); else live video + latest mask
-  function pairedMode() { return Boolean(tasksSeg && lastPairFrame && segInterval <= PAIR_MAX_MS); }
+  // pair only when the model runs on every drawing tick (review 696e9fe: pairing must never lower the frame rate);
+  // hysteresis stops flapping; masks must be fresh or the live video is shown (never a frozen picture)
+  const PAIR_ON_MS = 45, PAIR_OFF_MS = 70;
+  let pairOn = false;
+  function pairedMode() {
+    if (!tasksSeg || !lastPairFrame) return false;
+    pairOn = pairOn ? segInterval <= PAIR_OFF_MS : segInterval <= PAIR_ON_MS;
+    return pairOn && performance.now() - lastMaskAt < 250;
+  }
 
   function onSegResults(results) {
     if (mode === "none") return;
@@ -259,7 +279,7 @@ window.VirtualBgEngine = (() => {
     ctx.clearRect(0, 0, w, h);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
-    drawBackground(ctx, w, h, preset);
+    drawBackground(ctx, w, h, preset, pairedMode() ? lastPairFrame : null);
     ctx.drawImage(maskCanvas, 0, 0, w, h);
   }
 
@@ -323,6 +343,7 @@ window.VirtualBgEngine = (() => {
       if (!m) return;
       lastMask = maskFromConfidence(m.getAsFloat32Array(), m.width, m.height);
       lastMaskAt = performance.now();
+      gpuProbe.masks += 1;
       const t = pairFront; pairFront = pairBack; pairBack = t; pairBackCtx = pairBack.getContext("2d");
       lastPairFrame = pairFront;
     });
@@ -333,7 +354,7 @@ window.VirtualBgEngine = (() => {
     if (tasksDelegate === "GPU" && gpuProbe.n < 12) {  // judge the GPU on its 3rd-12th runs (the first ones warm up)
       gpuProbe.n += 1;
       if (gpuProbe.n > 2) gpuProbe.sum += cost;
-      if (gpuProbe.n === 12 && gpuProbe.sum / 10 > 45) switchToCpu();
+      if (gpuProbe.n === 12 && (gpuProbe.masks < 6 || gpuProbe.sum / 10 > 45)) switchToCpu(true);  // silent or slow GPU
       else if (gpuProbe.n === 12) rememberDelegate("GPU");
     }
   }
@@ -349,7 +370,7 @@ window.VirtualBgEngine = (() => {
     if (tasksSeg) {
       if (now - lastSegAt >= segInterval) {
         lastSegAt = now;
-        try { runTasksSegmenter(now); } catch (_) { if (tasksDelegate === "GPU") switchToCpu(); else dropTasksSegmenter(); }
+        try { runTasksSegmenter(now); } catch (_) { if (tasksDelegate === "GPU") switchToCpu(false); else dropTasksSegmenter(); }
       }
       return;
     }
@@ -363,6 +384,7 @@ window.VirtualBgEngine = (() => {
 
   function stop() {
     if (timerId) { clearInterval(timerId); timerId = null; }
+    pairFront = pairBack = pairBackCtx = lastPairFrame = null; pairOn = false;  // free ~7 MB of frame copies
     if (outStream) { outStream.getTracks().forEach((t) => t.stop()); outStream = null; }
     if (srcVideo) { srcVideo.srcObject = null; }
   }
