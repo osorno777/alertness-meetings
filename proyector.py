@@ -553,8 +553,10 @@ def glossary_cards_from_html(raw: bytes) -> list[dict[str, Any]]:
     return cards
 
 
-_VP_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|([A-Za-z_]\w{0,40})(\s*:)')
-VP_MAX_JSON = 8 * 1024 * 1024
+# Unrolled string loop (linear even on '"\\"\\"...' floods; an unterminated string runs to the end), keys only at a
+# word start (review: the old pattern went quadratic on escaped-quote floods and retried \w from every letter).
+_VP_TOKEN = re.compile(r'"[^"\\]*(?:\\[\s\S][^"\\]*)*"?|(?<!\w)([A-Za-z_]\w{0,40})(\s*:)')
+VP_MAX_JSON = 3 * 1024 * 1024
 VP_MAX_SONGS = 1500
 
 
@@ -576,9 +578,11 @@ def items_from_videopsalm(raw: bytes) -> list[dict[str, Any]]:
         infos = [i for i in z.infolist() if not i.is_dir()][:5]
         if any(i.flag_bits & 0x1 for i in infos):
             raise ValueError("videopsalm_locked")
-        for i in infos:
-            if not i.filename.lower().endswith(".json"):
-                continue
+        books = [i for i in infos if i.filename.lower().endswith(".json") and "__MACOSX/" not in i.filename
+                 and not i.filename.rsplit("/", 1)[-1].startswith("._")][:1]  # one book per file; skip macOS junk
+        for i in books:
+            if i.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                raise ValueError("videopsalm_compression")
             with z.open(i) as f:
                 data = f.read(VP_MAX_JSON + 1)
             if len(data) > VP_MAX_JSON:

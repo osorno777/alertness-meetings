@@ -1165,8 +1165,9 @@ CAM_STORE = CAM.CameraStore(DATA_DIR / "cameras.json")
 CAM_TICKETS = CAM.Tickets()
 CAM_HUBS: dict[str, CAM.Hub] = {}
 # John 30 Nov 2026: cameras only in the AlertnessAI.com version (Sergio's copy is a rebrand of it), never on BH.
-CAM_BRANDS = {b.strip().lower() for b in (MP.read_dotenv_val("MEETINGS_CAMERA_BRANDS") or "alertness").split(",")
-              if b.strip()}
+_CAM_RAW = MP.read_dotenv_val("MEETINGS_CAMERA_BRANDS")  # unset = alertness; "none" = off everywhere; aai = alertness
+CAM_BRANDS = {{"aai": "alertness"}.get(b.strip().lower(), b.strip().lower())
+              for b in (_CAM_RAW if _CAM_RAW is not None and _CAM_RAW.strip() else "alertness").split(",")} & VALID_BRANDS
 
 
 def _cam_hub_stop_later(cam_id: str, hub: CAM.Hub) -> None:

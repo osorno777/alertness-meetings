@@ -2653,7 +2653,7 @@
   async function loadCameraSettings() {
     const es = camEs();
     const camOn = state.camBrands || [];
-    const siteOn = camOn.includes(state.siteBrand);
+    const siteOn = camOn.includes(state.siteBrand) && camOn.includes(state.brand);  // ?brand=bh on any host: hidden
     $("cardCameras").classList.toggle("hidden", !siteOn);  // John 30 Nov: AlertnessAI.com version only, never BH
     if (!siteOn) return;
     [...$("camAddBrand").options].forEach((o) => { o.hidden = o.disabled = !camOn.includes(o.value); });

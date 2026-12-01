@@ -48,14 +48,29 @@ def main() -> None:
     except ValueError as e:
         assert str(e) == "videopsalm_locked", e
     print("[PASS] a songbook locked by VideoPsalm is refused, never opened"); n += 1
-    for bad in (b'{Songs:[{Text:"' + b"a" * 1_500_000, b"{" * 200_000, b"\"" * 1_000_000, b"Songs:" * 300_000):
+    for bad in (b'{Songs:[{Text:"' + b"a" * 1_500_000, b"{" * 200_000, b"\"" * 1_000_000, b"Songs:" * 300_000,
+                b'"' + b'\\"' * 700_000, b"a" * 2_000_000, vpc("a" * 2_900_000), b"a:" * 1_000_000):
         t0 = time.time()
         try:
             PJ.items_from_videopsalm(bad)
         except Exception:
             pass
         assert time.time() - t0 < 3, (bad[:20], time.time() - t0)
-    print("[PASS] hostile input (unterminated string, deep nesting, quote floods) ends fast"); n += 1
+    print("[PASS] hostile input (unterminated string, deep nesting, quote and escaped-quote floods, letter runs) ends fast"); n += 1
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("__MACOSX/._Cancionero.json", b"\x00\x05\x16\x07junk")
+        z.writestr("Cancionero.json", BOOK.encode("utf-8"))
+    assert [i["title"] for i in PJ.items_from_videopsalm(b.getvalue())] == ["Himno de prueba"]
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w", zipfile.ZIP_LZMA) as z:
+        z.writestr("Cancionero.json", BOOK.encode("utf-8"))
+    try:
+        PJ.items_from_videopsalm(b.getvalue())
+        raise AssertionError("LZMA entries must be refused")
+    except ValueError as e:
+        assert str(e) == "videopsalm_compression", e
+    print("[PASS] macOS junk entries skipped; only stored/deflated entries are read"); n += 1
     real = Path(_os.environ.get("VP_SAMPLE_DIR", ""))
     if _os.environ.get("VP_SAMPLE_DIR") and real.is_dir():  # local only: Valentin's own files are not in the repo
         for f in sorted(real.glob("*.vpc")):
