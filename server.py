@@ -4234,7 +4234,7 @@ async def security_and_cache_middleware(request: web.Request, handler):
     resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     p = request.path
     if p in ("/", "/sw.js", "/manifest.webmanifest") or p.startswith("/static/"):
-        if not p.endswith((".png", ".jpg", ".jpeg", ".webp")):
+        if not p.endswith((".png", ".jpg", ".jpeg", ".webp", ".svg")):  # icons may be cached (review 9832513)
             resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
             resp.headers["Pragma"] = "no-cache"
             resp.headers["Expires"] = "0"
