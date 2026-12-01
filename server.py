@@ -1784,6 +1784,166 @@ def save_db(d: dict[str, Any]) -> None:
     tmp.replace(DB_FILE)
 
 
+# --- RSVP: Yes / No / Maybe per scheduled meeting and occurrence (John 1 Dec 2026) --------------------------
+RSVP_ANSWERS = ("yes", "no", "maybe")
+RSVP_MAX_PER_OCC = 400        # answers kept for one meeting date
+RSVP_KEEP_DAYS = 120          # older meeting dates are dropped
+RSVP_PER_SEC = 1.0 / 6.0      # answers per address: one every 6 s on average ...
+RSVP_BURST = 8.0              # ... after a burst of 8
+_RSVP: dict[str, Any] = {"loaded": False, "data": {}}
+_RSVP_RATE: dict[str, Any] = {}
+
+
+def _rsvp_file() -> Path:
+    return DB_FILE.parent / "rsvp.json"
+
+
+def _rsvp_load() -> dict[str, Any]:
+    if not _RSVP["loaded"]:
+        f = _rsvp_file()
+        try:
+            d = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+            _RSVP["data"] = {k: v for k, v in d.items() if isinstance(v, dict)} if isinstance(d, dict) else {}
+        except Exception:
+            _RSVP["data"] = {}
+            try:
+                f.replace(f.with_name(f"rsvp.corrupt-{int(time.time())}.json"))
+            except Exception:
+                pass
+        _RSVP["loaded"] = True
+    return _RSVP["data"]
+
+
+def _rsvp_save() -> None:
+    data = _RSVP["data"]
+    cutoff = (datetime.date.today() - datetime.timedelta(days=RSVP_KEEP_DAYS)).isoformat()
+    for k in [k for k in data if k.split("|", 1)[-1] < cutoff]:
+        data.pop(k, None)
+    f = _rsvp_file()
+    tmp = f.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    tmp.replace(f)
+
+
+def next_occurrence(s: dict[str, Any], now: datetime.datetime | None = None) -> str:
+    """The date (YYYY-MM-DD, server local time = Chile) of this schedule's next meeting, counting today's until it
+    has ended. '' if it cannot be worked out."""
+    now = now or datetime.datetime.now()
+    try:
+        hh, mm = [int(x) for x in str(s.get("time") or "11:00").split(":")[:2]]
+    except ValueError:
+        hh, mm = 11, 0
+    dur = datetime.timedelta(minutes=int(s.get("durationMin") or 60))
+    rec = s.get("recurrence")
+    if rec == "once":
+        return str(s.get("date") or "")[:10]
+
+    def ends(d: datetime.date) -> datetime.datetime:
+        return datetime.datetime(d.year, d.month, d.day, hh, mm) + dur
+    if rec == "daily":
+        d = now.date()
+        return (d if now < ends(d) else d + datetime.timedelta(days=1)).isoformat()
+    if rec == "weekly":
+        days = {int(x) for x in (s.get("days") or []) if str(x).isdigit()}
+        for k in range(0, 8):
+            d = now.date() + datetime.timedelta(days=k)
+            if (d.weekday() + 1) % 7 in days and now < ends(d):
+                return d.isoformat()
+        return ""
+    if rec == "monthly":
+        try:
+            dom = int(str(s.get("date") or "")[8:10])
+        except ValueError:
+            return ""
+        y, m = now.year, now.month
+        for _ in range(3):
+            try:
+                d = datetime.date(y, m, dom)
+                if now < ends(d):
+                    return d.isoformat()
+            except ValueError:
+                pass
+            y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return ""
+
+
+def _find_schedule(sid: str) -> dict[str, Any] | None:
+    return next((x for x in load_db()["schedules"] if x.get("id") == sid), None)
+
+
+def rsvp_report(s: dict[str, Any], occ: str) -> dict[str, Any]:
+    """Names by answer for one meeting date: for the host / co-hosts only."""
+    entries = _rsvp_load().get(f"{s['id']}|{occ}", {})
+    out: dict[str, Any] = {"id": s["id"], "title": s.get("title", ""), "occurrence": occ,
+                           "yes": [], "no": [], "maybe": []}
+    for e in sorted(entries.values(), key=lambda e: str(e.get("name", "")).casefold()):
+        if isinstance(e, dict) and e.get("answer") in RSVP_ANSWERS:
+            out[e["answer"]].append({"name": e.get("name", ""), "note": e.get("note", ""), "at": e.get("at", 0)})
+    return out
+
+
+async def handle_rsvp_get(request: web.Request) -> web.Response:
+    """Public: the meeting's next date and THIS person's own answer (from their private token). No names of others."""
+    s = _find_schedule(request.match_info.get("sid", ""))
+    if not s:
+        raise web.HTTPNotFound()
+    occ = next_occurrence(s)
+    tok = str(request.query.get("token") or "")[:40]
+    mine = _rsvp_load().get(f"{s['id']}|{occ}", {}).get(tok) if tok else None
+    return web.json_response({"id": s["id"], "title": s.get("title", ""), "occurrence": occ,
+                              "mine": {"name": mine.get("name", ""), "answer": mine.get("answer", "")} if mine else None})
+
+
+async def handle_rsvp_post(request: web.Request) -> web.Response:
+    """Public: answer Yes / No / Maybe for the meeting's next date (or change one's answer with the token)."""
+    s = _find_schedule(request.match_info.get("sid", ""))
+    if not s:
+        raise web.HTTPNotFound()
+    ip = _client_ip(request)
+    b = _RSVP_RATE.get(ip)
+    if b is None:
+        if len(_RSVP_RATE) > 5000:
+            _RSVP_RATE.clear()
+        b = _RSVP_RATE[ip] = _Bucket(RSVP_PER_SEC, RSVP_BURST)
+    if not b.take():
+        return web.json_response({"error": "rate_limited"}, status=429)
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({"error": "bad_request"}, status=400)
+    if not isinstance(data, dict):
+        return web.json_response({"error": "bad_request"}, status=400)
+    answer = str(data.get("answer") or "").lower()
+    name = re.sub(r"\s+", " ", str(data.get("name") or "")).strip()[:60]
+    note = re.sub(r"\s+", " ", str(data.get("note") or "")).strip()[:120]
+    if answer not in RSVP_ANSWERS or not name:
+        return web.json_response({"error": "name_and_answer_needed"}, status=400)
+    occ = next_occurrence(s)
+    if not occ:
+        return web.json_response({"error": "no_upcoming_date"}, status=409)
+    data_all = _rsvp_load()
+    key = f"{s['id']}|{occ}"
+    entries = data_all.setdefault(key, {})
+    tok = str(data.get("token") or "")[:40]
+    if not (tok and tok in entries):
+        if len(entries) >= RSVP_MAX_PER_OCC:
+            return web.json_response({"error": "full"}, status=429)
+        tok = secrets.token_urlsafe(12)
+    entries[tok] = {"name": name, "answer": answer, "note": note, "at": int(time.time())}
+    _rsvp_save()
+    return web.json_response({"token": tok, "answer": answer, "occurrence": occ})
+
+
+async def handle_rsvp_list(request: web.Request) -> web.Response:
+    """Host only: who answered Yes / No / Maybe for the next date (or ?occ=YYYY-MM-DD)."""
+    require_host(request)
+    s = _find_schedule(request.match_info.get("sid", ""))
+    if not s:
+        raise web.HTTPNotFound()
+    occ = str(request.query.get("occ") or "")[:10] or next_occurrence(s)
+    return web.json_response(rsvp_report(s, occ))
+
+
 # --- Live Room & Peer State --------------------------------------------------
 
 @dataclass
@@ -2546,6 +2706,7 @@ async def handle_get_schedules(request: web.Request) -> web.Response:
             continue
         copy_s = dict(s)
         copy_s["hasPasscode"] = bool(copy_s.get("passcode"))
+        copy_s["nextOcc"] = next_occurrence(s)
         if not authed:
             copy_s["passcode"] = ""
         items.append(copy_s)
@@ -2595,6 +2756,11 @@ async def handle_delete_schedule(request: web.Request) -> web.Response:
     before = len(db["schedules"])
     db["schedules"] = [s for s in db["schedules"] if s.get("id") != sid]
     save_db(db)
+    rs = _rsvp_load()
+    if any(k.startswith(sid + "|") for k in rs):
+        for k in [k for k in rs if k.startswith(sid + "|")]:
+            rs.pop(k, None)
+        _rsvp_save()
     return web.json_response({"deleted": before != len(db["schedules"])})
 
 
@@ -3412,6 +3578,12 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     peer.cap_capturing = on
                     schedule_cap_status(current_room)
 
+            elif mtype == "rsvp_list_get":
+                if current_room.is_moderator(peer_id):
+                    lists = [rsvp_report(x, next_occurrence(x)) for x in load_db()["schedules"]
+                             if x.get("code") == current_room.code and x.get("brand") == current_room.brand]
+                    await send_json(ws, {"type": "rsvp_list", "lists": lists})
+
             elif mtype == "cap_status_get":
                 if current_room.is_moderator(peer_id):
                     await send_cap_status(current_room, only=ws)
@@ -4070,6 +4242,9 @@ def create_app() -> web.Application:
     app.router.add_post("/api/schedules", handle_save_schedule)
     app.router.add_delete("/api/schedules/{sid}", handle_delete_schedule)
     app.router.add_get("/api/schedules/{sid}/ics", handle_schedule_ics)
+    app.router.add_get("/api/schedules/{sid}/rsvp", handle_rsvp_get)
+    app.router.add_post("/api/schedules/{sid}/rsvp", handle_rsvp_post)
+    app.router.add_get("/api/schedules/{sid}/rsvps", handle_rsvp_list)
     app.router.add_get("/api/rooms/{code}/live_view", handle_room_live_view)
     app.router.add_post("/api/rooms/{code}/caption", handle_caption_audio)
     app.router.add_get("/api/proyector/bible", handle_proy_bible)

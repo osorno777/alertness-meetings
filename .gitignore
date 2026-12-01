@@ -18,6 +18,9 @@ library/
 bible_cache/
 captions_usage.json
 caption_prefs.json
+rsvp.json
+rsvp.tmp
+rsvp.corrupt-*.json
 caption_prefs.tmp
 *.BACKUP-*
 recordings/

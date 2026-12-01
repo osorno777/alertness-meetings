@@ -548,8 +548,44 @@
     } catch (_) {}
   }
 
-  function shareInviteChannel(kind, title, code, passcode, brandId, whenStr = "") {
-    const text = buildFullInviteText(title, code, passcode, brandId, whenStr);
+  // John 1 Dec: the 'Invitar' panel for every participant (text is editable before sending)
+  function invOpen() {
+    if (!state.room) return;
+    const es = state.brand === "bh";
+    $("invPopTitle").textContent = es ? "Invitar a la reunión" : "Invite people to this meeting";
+    $("btnInvCopy").textContent = es ? "Copiar" : "Copy";
+    $("btnInvShare").textContent = es ? "Compartir…" : "Share…";
+    $("invPopNote").textContent = es
+      ? "Puedes editar el texto antes de enviarlo. No incluye ninguna clave."
+      : "You can edit the text before sending. No password is included.";
+    $("btnInvShare").classList.toggle("hidden", !navigator.share);
+    if (!$("invText").dataset.room || $("invText").dataset.room !== state.room.code) {
+      $("invText").value = buildFullInviteText(state.room.title, state.room.code, "", state.brand);
+      $("invText").dataset.room = state.room.code;
+    }
+    togglePopover("popInvite");
+  }
+
+  function invSend(kind) {
+    if (!state.room) return;
+    const text = $("invText").value.trim() || buildFullInviteText(state.room.title, state.room.code, "", state.brand);
+    const joinUrl = `${window.location.origin}/?room=${encodeURIComponent(state.room.code)}&brand=${state.brand}`;
+    if (kind === "email") {
+      const subj = encodeURIComponent(`${(BRANDS[state.brand] || BRANDS.alertness).title}: ${state.room.title}`);
+      window.location.href = `mailto:?subject=${subj}&body=${encodeURIComponent(text)}`;
+    } else if (kind === "wa") {
+      window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, "_blank", "noopener");
+    } else if (kind === "tg") {
+      window.open(`https://t.me/share/url?url=${encodeURIComponent(joinUrl)}&text=${encodeURIComponent(text)}`, "_blank", "noopener");
+    } else if (kind === "copy") {
+      copyText(text, tr("copy_invite") + " ✓");
+    } else if (kind === "share" && navigator.share) {
+      navigator.share({ title: state.room.title, text }).catch(() => {});
+    }
+  }
+
+  function shareInviteChannel(kind, title, code, passcode, brandId, whenStr = "", sid = "") {
+    const text = buildFullInviteText(title, code, passcode, brandId, whenStr, sid);
     const joinUrl = `${window.location.origin}/?room=${encodeURIComponent(code)}&brand=${brandId}`;
     if (kind === "email") {
       const subj = encodeURIComponent(`${BRANDS[brandId]?.title || "Meetings"}: ${title}`);
@@ -916,6 +952,10 @@
       const d = await r.json();
       state.schedules = sortSchedules(d.schedules || []);
       renderSchedules();
+      if (state.rsvpPending && state.schedules.some((x) => x.id === state.rsvpPending)) {
+        const sid = state.rsvpPending; state.rsvpPending = "";
+        rsvpAskOpen(sid);
+      }
     } catch (_) {}
   }
 
@@ -930,15 +970,21 @@
     return `${s.date || ""} ${s.time}`.trim();
   }
 
-  function buildFullInviteText(title, code, passcode, brandId, whenStr = "") {
+  function buildFullInviteText(title, code, passcode, brandId, whenStr = "", sid = "") {
     const origin = window.location.origin;
     const joinUrl = `${origin}/?room=${encodeURIComponent(code)}&brand=${brandId}`;
     const dlUrl = `${origin}/?brand=${brandId}&room=${encodeURIComponent(code)}#download`;
+    if (!sid) {  // a room that belongs to a saved schedule gets its RSVP link too (John 1 Dec)
+      const m = (state.schedules || []).find((x) => x.code === code && x.brand === brandId);
+      sid = m ? m.id : "";
+    }
+    const rsvpUrl = sid ? `${origin}/?brand=${brandId}&rsvp=${encodeURIComponent(sid)}` : "";
     if (brandId === "bh") {
       return [
         `📌 ${BRANDS.bh.title}`,
         `Tema: ${title}`,
         whenStr ? `Horario: ${whenStr}` : "",
+        rsvpUrl ? `Confirma tu asistencia (Sí / No / Tal vez): ${rsvpUrl}` : "",
         `Unirse ahora: ${joinUrl}`,
         `Código de sala: ${code}`,
         passcode ? `Clave: ${passcode}` : "",
@@ -949,6 +995,7 @@
       `📌 ${BRANDS.alertness.title}`,
       `Topic: ${title}`,
       whenStr ? `Schedule: ${whenStr}` : "",
+      rsvpUrl ? `RSVP (Yes / No / Maybe): ${rsvpUrl}` : "",
       `Join Meeting: ${joinUrl}`,
       `Meeting ID: ${code}`,
       passcode ? `Passcode: ${passcode}` : "",
@@ -996,6 +1043,7 @@
         <div class="sched-meta">
           <div class="sched-title">${escapeHtml(s.title)}</div>
           <div class="sched-when">${escapeHtml(formatScheduleWhen(s))} · <code>${escapeHtml(s.code)}</code></div>
+          ${rsvpRowHtml(s)}
         </div>
         <div class="sched-actions">
           <button class="btn btn-primary btn-xs" data-sch-start="${escapeHtml(s.id)}">${lang === "es" ? "Iniciar" : "Start"}</button>
@@ -1009,6 +1057,7 @@
           <div class="sched-title">${escapeHtml(s.title)}</div>
           <div class="sched-when">${escapeHtml(formatScheduleWhen(s))} · <code>${escapeHtml(s.code)}</code> ${s.waitingRoom ? "🛡️" : "⚡"} ${s.autoRecord ? "⏺️" : ""}</div>
           ${s.notes ? `<div class="muted">${escapeHtml(s.notes)}</div>` : ""}
+          ${rsvpRowHtml(s)}
         </div>
         <div class="sched-actions">
           <button class="btn btn-primary btn-xs" data-sch-start="${escapeHtml(s.id)}">${lang === "es" ? "Iniciar" : "Start"}</button>
@@ -1021,6 +1070,90 @@
           <button class="btn btn-ghost btn-xs" data-sch-del="${escapeHtml(s.id)}">🗑️</button>
         </div>
       </div>`).join("");
+  }
+
+  // ---- RSVP (John 1 Dec): Yes / No / Maybe for the next date of each scheduled meeting ----
+  function rsvpLoad(key) { try { return localStorage.getItem(key) || ""; } catch (_) { return ""; } }
+  function rsvpStore(key, v) { try { localStorage.setItem(key, v); } catch (_) {} }
+  function rsvpMine(s) {  // this device's answer for the meeting's NEXT date
+    const v = rsvpLoad(`meetings_rsvp_ans_${s.id}`);
+    const [occ, ans] = v.split("|");
+    return occ && occ === s.nextOcc ? ans : "";
+  }
+  function rsvpDate(occ) {
+    if (!occ) return "";
+    const es = BRANDS[state.brand].lang === "es";
+    try { return new Date(occ + "T12:00:00").toLocaleDateString(es ? "es-CL" : "en-US", { weekday: "long", day: "numeric", month: "long" }); }
+    catch (_) { return occ; }
+  }
+  function rsvpRowHtml(s) {
+    if (!s.nextOcc) return "";
+    const es = BRANDS[state.brand].lang === "es";
+    const mine = rsvpMine(s);
+    const b = (ans, label) => `<button class="btn btn-ghost btn-xs${mine === ans ? " on" : ""}" data-rsvp-sid="${escapeHtml(s.id)}" data-rsvp-ans="${ans}">${label}</button>`;
+    return `<div class="rsvp-row"><span class="muted">${es ? "¿Asistirás?" : "Attending?"}</span>
+      ${b("yes", es ? "✅ Sí" : "✅ Yes")}${b("maybe", es ? "❔ Tal vez" : "❔ Maybe")}${b("no", "❌ No")}
+      ${state.hostAuthed ? `<button class="btn btn-secondary btn-xs" data-rsvp-list="${escapeHtml(s.id)}">👥 ${es ? "Asistencia" : "Attendance"}</button>` : ""}</div>`;
+  }
+  async function rsvpAnswer(sid, ans, nameIn = "") {
+    const s = state.schedules.find((x) => x.id === sid);
+    if (!s) return false;
+    const es = BRANDS[state.brand].lang === "es";
+    let name = (nameIn || $("inpName").value || "").trim();
+    if (!name) {
+      rsvpAskOpen(sid);  // the answer window asks for the name
+      return false;
+    }
+    const r = await fetch(`/api/schedules/${encodeURIComponent(sid)}/rsvp`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, answer: ans, token: rsvpLoad(`meetings_rsvp_tok_${sid}`) }),
+    }).catch(() => null);
+    const d = r ? await r.json().catch(() => ({})) : {};
+    if (!r || !r.ok || !d.token) {
+      toast(es ? "No se pudo guardar tu respuesta. Intenta de nuevo en un momento." : "Your answer could not be saved. Please try again shortly.", 5000);
+      return false;
+    }
+    rsvpStore(`meetings_rsvp_tok_${sid}`, d.token);
+    rsvpStore(`meetings_rsvp_ans_${sid}`, `${d.occurrence}|${d.answer}`);
+    if (!$("inpName").value.trim()) { $("inpName").value = name; try { localStorage.setItem("meetings_name", name); } catch (_) {} }
+    const lbl = { yes: es ? "Sí" : "Yes", no: "No", maybe: es ? "Tal vez" : "Maybe" }[ans];
+    toast(`${es ? "Respuesta guardada" : "Answer saved"}: ${lbl} · ${s.title} (${rsvpDate(d.occurrence)})`, 4500);
+    renderSchedules();
+    return true;
+  }
+  function rsvpAskOpen(sid) {
+    const s = state.schedules.find((x) => x.id === sid);
+    if (!s) return;
+    const es = BRANDS[state.brand].lang === "es";
+    $("modalRsvpAsk").dataset.sid = sid;
+    $("rsvpAskHead").textContent = es ? "¿Asistirás?" : "Will you attend?";
+    $("rsvpAskTitle").textContent = s.title;
+    $("rsvpAskWhen").textContent = `${rsvpDate(s.nextOcc)} · ${formatScheduleWhen(s)}`;
+    $("rsvpAskNameLbl").textContent = es ? "Tu nombre" : "Your name";
+    $("rsvpAskName").value = $("inpName").value || "";
+    $("rsvpAskYes").textContent = es ? "✅ Sí" : "✅ Yes";
+    $("rsvpAskMaybe").textContent = es ? "❔ Tal vez" : "❔ Maybe";
+    const mine = rsvpMine(s);
+    $("rsvpAskMine").textContent = mine ? (es ? "Tu respuesta actual: " : "Your current answer: ") + ({ yes: es ? "Sí" : "Yes", no: "No", maybe: es ? "Tal vez" : "Maybe" }[mine]) : "";
+    openModal("modalRsvpAsk");
+  }
+  function rsvpRenderList(lists) {
+    const es = BRANDS[state.brand].lang === "es";
+    const col = (title, arr) => `<div class="rsvp-col"><h4>${title} (${arr.length})</h4>${arr.length ? `<ul>${arr.map((e) =>
+      `<li>${escapeHtml(e.name)}${e.note ? ` <small>— ${escapeHtml(e.note)}</small>` : ""}</li>`).join("")}</ul>` : `<div class="muted">—</div>`}</div>`;
+    $("rsvpListHead").textContent = es ? "Asistencia confirmada" : "Attendance";
+    $("rsvpListBody").innerHTML = (lists || []).length ? lists.map((L) => `
+      <div style="margin-bottom:14px;"><div class="rsvp-ask-title">${escapeHtml(L.title)}</div>
+      <div class="muted" style="margin-bottom:8px;">${escapeHtml(rsvpDate(L.occurrence))}</div>
+      <div class="rsvp-cols">${col(es ? "✅ Sí" : "✅ Yes", L.yes)}${col(es ? "❔ Tal vez" : "❔ Maybe", L.maybe)}${col("❌ No", L.no)}</div></div>`).join("")
+      : `<div class="muted">${es ? "Esta sala no tiene una reunión programada con lista de asistencia." : "This room has no scheduled meeting with an attendance list."}</div>`;
+    openModal("modalRsvpList");
+  }
+  async function rsvpShowList(sid) {
+    const r = await fetch(`/api/schedules/${encodeURIComponent(sid)}/rsvps`).catch(() => null);
+    if (r && r.status === 401) { promptHostLogin(() => rsvpShowList(sid)); return; }
+    if (!r || !r.ok) { toast("Error"); return; }
+    rsvpRenderList([await r.json()]);
   }
 
   function resetScheduleForm() {
@@ -1736,6 +1869,10 @@
 
       case "caption":
         capShow(msg);
+        break;
+
+      case "rsvp_list":  // hosts / co-hosts: who said Yes / No / Maybe for this meeting (John 1 Dec)
+        if (isModerator()) rsvpRenderList(msg.lists || []);
         break;
 
       case "cap_status": {  // hosts only (John 1 Dec): every participant's subtitle settings
@@ -3095,6 +3232,7 @@
     $("lblCapSpeak").textContent = es ? "Mi idioma nativo" : "My native language";
     capRenderAlso();
     $("lblCaptions").textContent = es ? "Subtítulos" : "Subtitles";
+    $("lblInvite").textContent = es ? "Invitar" : "Invite";
     $("capPopNote").textContent = es
       ? "Traducción automática: puede tener errores. Con tu micrófono abierto, lo que dices se transcribe para los demás."
       : "Automatic translation: it can make mistakes. With your microphone on, what you say is transcribed for others.";
@@ -4034,6 +4172,15 @@
       if (t.dataset.closeModal) { closeModal(t.dataset.closeModal); return; }
       if (t.dataset.joinCode) { $("inpRoomCode").value = t.dataset.joinCode; startNewOrJoin(false); return; }
 
+      if (t.dataset.rsvpAns) { rsvpAnswer(t.dataset.rsvpSid, t.dataset.rsvpAns); return; }
+      if (t.dataset.rsvpList) { rsvpShowList(t.dataset.rsvpList); return; }
+      if (t.dataset.rsvpAsk) {
+        const sid = $("modalRsvpAsk").dataset.sid;
+        const nm = $("rsvpAskName").value.trim();
+        if (!nm) { $("rsvpAskName").focus(); return; }
+        if (await rsvpAnswer(sid, t.dataset.rsvpAsk, nm)) closeModal("modalRsvpAsk");
+        return;
+      }
       if (t.dataset.schStart) {
         const s = state.schedules.find((x) => x.id === t.dataset.schStart);
         if (s) startNewOrJoin(true, s);
@@ -4041,7 +4188,7 @@
       }
       if (t.dataset.schCopy) {
         const s = state.schedules.find((x) => x.id === t.dataset.schCopy);
-        if (s) copyText(buildFullInviteText(s.title, s.code, s.passcode, s.brand, formatScheduleWhen(s)), tr("copy_invite") + " ✓");
+        if (s) copyText(buildFullInviteText(s.title, s.code, s.passcode, s.brand, formatScheduleWhen(s), s.id), tr("copy_invite") + " ✓");
         return;
       }
       if (t.dataset.schEdit) {
@@ -4092,7 +4239,7 @@
       if (t.dataset.schShare) {
         const [ch, sid] = t.dataset.schShare.split(":");
         const s = state.schedules.find((x) => x.id === sid);
-        if (s) shareInviteChannel(ch, s.title, s.code, s.passcode, s.brand, formatScheduleWhen(s));
+        if (s) shareInviteChannel(ch, s.title, s.code, s.passcode, s.brand, formatScheduleWhen(s), s.id);
         return;
       }
       if (t.dataset.pRename) { openRenameModal(t.dataset.pRename); return; }
@@ -4411,6 +4558,13 @@
       sendWs({ type: "state", handRaised: state.handRaised });
       closeAllPopovers();
     });
+    $("btnInvite").addEventListener("click", invOpen);
+    $("btnPanelRsvp").addEventListener("click", () => sendWs({ type: "rsvp_list_get" }));
+    $("btnInvWa").addEventListener("click", () => invSend("wa"));
+    $("btnInvTg").addEventListener("click", () => invSend("tg"));
+    $("btnInvEmail").addEventListener("click", () => invSend("email"));
+    $("btnInvCopy").addEventListener("click", () => invSend("copy"));
+    $("btnInvShare").addEventListener("click", () => invSend("share"));
     // Share invite via Email / WhatsApp / Telegram inside live room
     $("btnShareEmail").addEventListener("click", () => { if (state.room) shareInviteChannel("email", state.room.title, state.room.code, "", state.brand); });
     $("btnShareWa").addEventListener("click", () => { if (state.room) shareInviteChannel("wa", state.room.title, state.room.code, "", state.brand); });
@@ -4522,6 +4676,7 @@
     const qb = (params.get("brand") || "").toLowerCase();
     const initBrand = BRANDS[qb === "aai" ? "alertness" : qb] ? (qb === "aai" ? "alertness" : qb) : state.siteBrand;
     const initRoom = params.get("room") || "";
+    state.rsvpPending = (params.get("rsvp") || "").slice(0, 60);  // an invitation's RSVP link (John 1 Dec)
     const savedName = (() => { try { return localStorage.getItem("meetings_name"); } catch (_) { return ""; } })();
     state.nsOn = nsLoadPref();
     if ($("chkNoise")) { $("chkNoise").checked = state.nsOn; $("chkNoise").addEventListener("change", (e) => nsSet(e.target.checked)); }

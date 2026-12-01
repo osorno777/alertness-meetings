@@ -760,6 +760,21 @@ html[data-brand="bh"] .clock-card { background: linear-gradient(135deg, #2b2616,
 .caption-line b { color: #fcd34d; font-weight: 700; margin-right: 6px; }
 .caption-line small { color: #cbd5e1; font-size: .75rem; margin-left: 6px; }
 .cap-pop { min-width: 260px; }
+/* John 1 Dec: any participant can send the meeting notice */
+.inv-pop { width: min(360px, 92vw); }
+.inv-pop textarea { width: 100%; box-sizing: border-box; font: 13px/1.45 system-ui, sans-serif; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--bg2); color: var(--text); padding: 8px; resize: vertical; }
+.inv-btns { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
+.inv-btns .btn { flex: 1 1 30%; }
+/* RSVP (John 1 Dec) */
+.rsvp-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; font-size: .8rem; }
+.rsvp-row .btn.on { outline: 2px solid var(--accent); font-weight: 800; }
+.rsvp-ask-title { font-weight: 700; font-size: 1.05rem; }
+.rsvp-big { display: flex; gap: 8px; margin: 12px 0 6px; flex-wrap: wrap; }
+.rsvp-big .btn { flex: 1 1 28%; font-size: 1.05rem; padding: 12px 8px; }
+.rsvp-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.rsvp-col { background: var(--bg2); border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; }
+.rsvp-col h4 { margin: 0 0 6px; } .rsvp-col ul { margin: 0; padding-left: 18px; } .rsvp-col li small { color: var(--muted); }
 .cap-pop select, #fldCapLobby select, #selHandTo { width: 100%; }
 #btnCaptions.cap-on { background: rgba(45,140,255,.22); color: #93c5fd; }
 #btnLive.recording .zlbl { color: #fca5a5; font-weight: 700; }
