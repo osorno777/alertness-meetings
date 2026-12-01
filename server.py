@@ -696,6 +696,50 @@ CAPTION_BURST = 4.0                # ... after a burst of 4
 _CAP_DAY: dict[str, Any] = {"day": "", "n": 0.0, "rooms": {}, "warned": False}
 
 
+CAP_PREFS_MAX = 3000
+_CAP_PREFS: dict[str, Any] = {"loaded": False, "data": {}}
+
+
+def _cap_prefs_file() -> Path:
+    return DB_FILE.parent / "caption_prefs.json"
+
+
+def _cap_prefs_key(brand: str, name: str) -> str:
+    nm = re.sub(r"\s+", " ", str(name or "")).strip().casefold()[:60]
+    return f"{brand}:{nm}"
+
+
+def cap_prefs_get(brand: str, name: str) -> dict[str, Any] | None:
+    """The subtitle languages this person (site + name) chose last time, on any device (John 30 Nov)."""
+    if not _CAP_PREFS["loaded"]:
+        try:
+            d = json.loads(_cap_prefs_file().read_text(encoding="utf-8"))
+            _CAP_PREFS["data"] = d if isinstance(d, dict) else {}
+        except Exception:
+            _CAP_PREFS["data"] = {}
+        _CAP_PREFS["loaded"] = True
+    v = _CAP_PREFS["data"].get(_cap_prefs_key(brand, name))
+    return {k: v.get(k) for k in ("read", "speak", "also")} if isinstance(v, dict) else None
+
+
+def cap_prefs_put(brand: str, name: str, read: str, speak: str, also: list[str]) -> None:
+    if not str(name or "").strip():
+        return
+    cap_prefs_get(brand, name)  # loads the file once
+    data = _CAP_PREFS["data"]
+    data[_cap_prefs_key(brand, name)] = {"read": read, "speak": speak, "also": list(also)[:6], "at": int(time.time())}
+    if len(data) > CAP_PREFS_MAX:
+        for k in sorted(data, key=lambda k: (data[k] or {}).get("at", 0))[:len(data) - CAP_PREFS_MAX]:
+            data.pop(k, None)
+    try:
+        f = _cap_prefs_file()
+        tmp = f.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(f)
+    except Exception as exc:
+        print(f"[meetings] caption prefs not saved ({type(exc).__name__})", flush=True)
+
+
 def _cap_usage_file() -> Path:
     return DB_FILE.parent / "captions_usage.json"
 
@@ -1774,6 +1818,7 @@ async def admit_peer_to_room(room: Room, peer: Peer, make_host: bool = False, ic
         "presenterToken": room.presenter_token if can_pres else None,
         "modToken": room.mod_token if room.is_moderator(peer.peer_id) else None,
         "rejoinToken": peer.rejoin_token,
+        "capPrefs": cap_prefs_get(room.brand, peer.name),
         "captions": captions_state(room),
         "capTicket": peer.cap_ticket,
         "peers": existing,
@@ -1971,11 +2016,19 @@ async def _rotate_mod_token(room: Room) -> None:
     moderate receive it. A live stream opened with the old token stops (review a0b4268)."""
     old = room.mod_token
     _retire_mod_tokens(room.code, old)
+    new = secrets.token_urlsafe(18)
     st = _STREAM_TOKENS.get(room.code)
     if st and secrets.compare_digest(_b(st[1]), _b(old)):
-        t = asyncio.get_running_loop().create_task(st[0].close(code=1008, message=b"moderator token retired"))
-        _CLOSE_TASKS.add(t); t.add_done_callback(_CLOSE_TASKS.discard)
-    room.mod_token = secrets.token_urlsafe(18)
+        # John 30 Nov: the stream died whenever ANY host/co-host left. Keep it while the person who started it is still
+        # a moderator, or has left (their browser's stream connection ends by itself if the tab is gone); stop it when
+        # that person is still here but no longer a moderator, or when the page did not say who started it.
+        starter = st[2] if len(st) > 2 else ""
+        if starter and (starter not in room.peers or room.is_moderator(starter)):
+            _STREAM_TOKENS[room.code] = (st[0], new, starter)
+        else:
+            t = asyncio.get_running_loop().create_task(st[0].close(code=1008, message=b"moderator token retired"))
+            _CLOSE_TASKS.add(t); t.add_done_callback(_CLOSE_TASKS.discard)
+    room.mod_token = new
     for pid, p in list(room.peers.items()):
         if room.is_moderator(pid):
             await send_json(p.ws, {"type": "mod_token", "modToken": room.mod_token})
@@ -2689,6 +2742,8 @@ async def handle_ws_stream(request: web.Request) -> web.WebSocketResponse:
     await ws.prepare(request)
     _WS_OPEN[ip] += 1
     bridge: MP.LiveRtmpBridge | None = None
+    stream_t0 = 0.0
+    stop_reason = "not started"
     room: Room | None = None
     registered = False  # cleanup only for the stream THIS socket started (a failed attempt must not reset another)
     try:
@@ -2791,32 +2846,48 @@ async def handle_ws_stream(request: web.Request) -> web.WebSocketResponse:
             await send_json(ws, {"type": "stream_error", "message": "Add at least one Stream Key (YouTube Live or Facebook Live) in Settings -> Streaming."})
             return ws
 
+        starter = str(cfg_msg.get("peerId") or "")[:40]
+        if starter not in room.peers or not room.is_moderator(starter):
+            starter = ""  # unknown starter (older page): the stream stops at the next moderator-token change
         _STREAMING_ROOMS.add(room.code)
-        _STREAM_TOKENS[room.code] = (ws, stream_tok)
+        _STREAM_TOKENS[room.code] = (ws, stream_tok, starter)
         registered = True
         bridge = MP.LiveRtmpBridge(targets)
         await bridge.start()
+        stream_t0 = time.time()
+        print(f"[meetings] live stream START room={room.code} to {', '.join(active_names)}", flush=True)
         room.live_targets = active_names
         await broadcast(room, {"type": "room_updated", "room": room.summary()})
         await broadcast(room, {"type": "broadcast_notice", "action": "started", "destinations": active_names})
         await send_json(ws, {"type": "stream_started", "targets": active_names})
 
+        stop_reason = "the browser closed the stream connection"
         async for msg in ws:
             if msg.type == WSMsgType.BINARY:
                 ok = await bridge.write(msg.data)
                 if not ok:
+                    stop_reason = "ffmpeg stopped: " + _scrub_rtmp(bridge.last_err or "no error text")
                     await send_json(ws, {"type": "stream_error", "message": _scrub_rtmp(bridge.last_err or "ffmpeg stopped")})
                     break
             elif msg.type == WSMsgType.TEXT:
                 try:
                     j = json.loads(msg.data)
                     if j.get("type") == "stop":
+                        stop_reason = "the host pressed stop"
                         break
                 except Exception:
                     pass
+            elif msg.type == WSMsgType.ERROR:
+                stop_reason = f"stream connection error ({type(ws.exception()).__name__})"
     except Exception as exc:
+        stop_reason = "server error: " + _scrub_rtmp(exc)
         await send_json(ws, {"type": "stream_error", "message": _scrub_rtmp(exc)})
     finally:
+        if bridge and stream_t0:
+            rc = bridge.proc.returncode if bridge.proc else None
+            print(f"[meetings] live stream STOP room={room.code if room else '?'} after {int(time.time() - stream_t0)} s, "
+                  f"{bridge.bytes_in // 1024} KB in, ffmpeg rc={rc}, ws close={ws.close_code}, reason: {stop_reason}; "
+                  f"last ffmpeg line: {_scrub_rtmp(bridge.last_err)[:200] or '-'}", flush=True)
         _WS_OPEN[ip] -= 1
         if _WS_OPEN[ip] <= 0:
             _WS_OPEN.pop(ip, None)
@@ -3103,6 +3174,8 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     if "also" in data:
                         al = data.get("also") if isinstance(data.get("also"), list) else []
                         peer.cap_also = tuple(dict.fromkeys(x for x in (_cap_lang(v) for v in al[:12]) if x and x != peer.cap_speak))[:6]
+                    if data.get("remember") is True:  # the person chose: remember it for this site + name
+                        cap_prefs_put(current_room.brand, peer.name, peer.cap_read, peer.cap_speak, list(peer.cap_also))
                     after = captions_state(current_room)
                     if after != before:
                         await broadcast(current_room, {"type": "captions_state", "captions": after})
@@ -3457,6 +3530,10 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 target = current_room.peers.get(str(data.get("peerId") or ""))
                 # Nobody (including a Co-Host) can kick the Primary Host
                 if target and target.peer_id != peer_id and target.peer_id != current_room.host_id:
+                    stt = _STREAM_TOKENS.get(current_room.code)
+                    if stt and len(stt) > 2 and stt[2] == target.peer_id:  # a removed person's live stream stops too
+                        t = asyncio.get_running_loop().create_task(stt[0].close(code=1008, message=b"removed from the meeting"))
+                        _CLOSE_TASKS.add(t); t.add_done_callback(_CLOSE_TASKS.discard)
                     gone = target.name.casefold()  # removed: every pass under that name is cancelled (other devices too)
                     for k in [k for k, v in current_room.readmit.items() if k == target.rejoin_token or v[1] == gone]:
                         current_room.readmit.pop(k, None)

@@ -17,6 +17,8 @@ cameras.json
 library/
 bible_cache/
 captions_usage.json
+caption_prefs.json
+caption_prefs.tmp
 *.BACKUP-*
 recordings/
 room_media/

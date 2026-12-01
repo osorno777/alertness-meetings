@@ -653,7 +653,7 @@
     try {
       const constraints = {
         audio: { ...(state.selectedMicId ? { deviceId: { exact: state.selectedMicId } } : {}),
-                 echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+                 echoCancellation: true, noiseSuppression: true, autoGainControl: true, voiceIsolation: true },
         video: state.selectedCamId ? { deviceId: { exact: state.selectedCamId }, width: { ideal: 1280 }, height: { ideal: 720 } } : { width: { ideal: 1280 }, height: { ideal: 720 } },
       };
       const stream = await navigator.mediaDevices.getUserMedia(constraints);
@@ -859,7 +859,7 @@
   }
   function nsRenderItem() {
     const es = state.brand === "bh";
-    const b = $("popMicNs");
+    const b = document.getElementById("popMicNs");  // created when the microphone menu opens
     if (b) b.textContent = `${state.nsOn ? "✓" : "○"} ${es ? "Quitar ruido de fondo (ventilador, teclado)" : "Remove background noise (fan, keyboard)"}`;
     if ($("lblNoise")) $("lblNoise").textContent = es ? "Quitar ruido de fondo" : "Remove background noise";
   }
@@ -1444,6 +1444,16 @@
           // the MP4 + MP3 in Grabaciones (a host can still publish it there)
           const recDefaults = state.brand === "bh" ? ["Disco local"] : ["Local Disk"];
           setTimeout(() => startRecording({ publishIvoox: false, destLabels: recDefaults }), 800);
+        }
+        if (msg.capPrefs && typeof msg.capPrefs === "object" && !capLoad("capAsked")) {
+          // John 30 Nov: this device has no choice yet: use the languages this person chose before (any device)
+          const ok = (c) => CAP_LANGS.some(([x]) => x === c);
+          state.capRead = ok(msg.capPrefs.read) ? msg.capPrefs.read : "";
+          state.capSpeak = ok(msg.capPrefs.speak) ? msg.capPrefs.speak : "";
+          state.capAlso = (Array.isArray(msg.capPrefs.also) ? msg.capPrefs.also : []).filter((c) => ok(c) && c !== state.capSpeak).slice(0, 6);
+          capStore("capRead", state.capRead); capStore("capSpeak", state.capSpeak);
+          capStore("capAlso", state.capAlso.join(",")); capStore("capAsked", "1");
+          capFillSelects();
         }
         sendWs({ type: "caption_prefs", read: state.capRead, speak: state.capSpeak, also: state.capAlso });
         capUpdateUI();
@@ -2124,7 +2134,7 @@
           ${mod && !isMe && !p.isHost && !p.isCoHost ? `<button class="btn ${p.wantsPresent && !p.canPresent ? "btn-primary" : "btn-ghost"} btn-xs" data-p-pres="${escapeHtml(p.peerId)}" data-cur-pres="${p.canPresent ? "1" : "0"}" title="${p.canPresent ? (es ? "Quitar permiso de presentador" : "Revoke Presenter") : (es ? "Autorizar para presentar slides/sonido" : "Allow Slides/Sound")}">${p.canPresent ? (es ? "🎞️ Quitar himnario" : "🎞️ Stop presenting") : (es ? "🎞️ Permitir himnario" : "🎞️ Allow presenting")}</button>` : ""}
           ${mod && p.handRaised ? `<button class="btn btn-ghost btn-xs" data-p-lower="${escapeHtml(p.peerId)}" title="${es ? "Bajar mano" : "Lower Hand"}">✋↓</button>` : ""}
           ${mod && !isMe && !p.isHost ? `<button class="btn btn-ghost btn-xs" data-p-cohost="${escapeHtml(p.peerId)}" data-cur-cohost="${p.isCoHost ? "1" : "0"}" title="${p.isCoHost ? (es ? "Quitar Coanfitrión" : "Remove Co-Host") : (es ? "Hacer Coanfitrión" : "Make Co-Host")}">${p.isCoHost ? "☆✕" : "☆+"}</button>` : ""}
-          ${state.isHost && !isMe ? `<button class="btn btn-ghost btn-xs" data-p-makehost="${escapeHtml(p.peerId)}" title="${es ? "Transferir Anfitrión" : "Make Host"}">👑</button>` : ""}
+          ${state.isHost && !isMe ? `<button class="btn btn-ghost btn-xs" data-p-makehost="${escapeHtml(p.peerId)}" title="${es ? "Transferir Anfitrión" : "Make Host"}">👑 ${es ? "Hacer anfitrión" : "Make host"}</button>` : ""}
           ${mod && !isMe && !p.isHost ? `<button class="btn btn-danger btn-xs" data-p-kick="${escapeHtml(p.peerId)}" title="${es ? "Retirar" : "Remove"}">✕</button>` : ""}
         </div>
       </div>`;
@@ -3078,7 +3088,7 @@
     capStore("capAlso", state.capAlso.join(","));
     capStore("capAsked", "1");
     capRenderAlso();
-    if (state.room) sendWs({ type: "caption_prefs", also: state.capAlso, read: state.capRead, speak: state.capSpeak });
+    if (state.room) sendWs({ type: "caption_prefs", also: state.capAlso, read: state.capRead, speak: state.capSpeak, remember: true });
   }
 
   function capAskOnce() {
@@ -3093,7 +3103,7 @@
     if (speak !== undefined) { state.capAlso = state.capAlso.filter((c) => c !== speak); capStore("capAlso", state.capAlso.join(",")); }
     if (read !== undefined) { state.capRead = read; capStore("capRead", read); }
     if (speak !== undefined) { state.capSpeak = speak; capStore("capSpeak", speak); }
-    if (state.room) sendWs({ type: "caption_prefs", read: state.capRead, speak: state.capSpeak, also: state.capAlso });
+    if (state.room) sendWs({ type: "caption_prefs", read: state.capRead, speak: state.capSpeak, also: state.capAlso, remember: true });
     capFillSelects();
     capUpdateUI();
   }
@@ -3365,6 +3375,7 @@
       lws.send(JSON.stringify({
         room: state.room.code,
         hostToken: state.modToken || state.hostToken,
+        peerId: state.myPeerId,  // the stream belongs to this person: it survives others leaving (John 30 Nov)
         destinations,
         overrideKeys,
       }));

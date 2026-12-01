@@ -37,6 +37,8 @@ jobs:
           python tests/test_videopsalm.py
           python tests/test_caplimit.py
           python tests/test_rejoin.py
+          python tests/test_capprefs.py
+          python tests/test_live_relay.py
       - name: Headless page load (0 errors, every app.js element id present)
         run: |
           pip install playwright
