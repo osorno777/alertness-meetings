@@ -296,7 +296,7 @@
     capStat: new Map(),    // hosts only: every participant's subtitle settings (John 1 Dec)
     capLive: new Map(),    // hosts only: last transcribed phrase per speaker {at, status, missing}
     capHeard: new Map(),   // hosts only: when each reader last received a subtitle
-    capCapSent: null, capStatAsked: false, ccTimer: null,
+    capCapSent: null, capStatAsked: false, ccFrame: 0,
     integrationsCache: null,
     // Composite canvas loop (shared by recording & live stream)
     compCanvas: null,
@@ -1489,6 +1489,7 @@
       case "peer_left":
         state.room = msg.room;
         state.peers.delete(msg.peerId);
+        state.capLive.delete(msg.peerId); state.capHeard.delete(msg.peerId); state.capStat.delete(msg.peerId);
         state.remoteScreenStreams.delete(msg.peerId);
         closePeerPc(msg.peerId);
         removeVideoTile(msg.peerId);
@@ -1508,6 +1509,7 @@
           saveDisplayName(msg.peer.name);
           updateHostUI();
           updateCallLabels();
+          ccClearIfNotHost();
         }
         updateTileMeta(msg.peer);
         renderParticipants();
@@ -1693,6 +1695,7 @@
         if (Array.isArray(msg.slides)) { state.slides = msg.slides; renderSlideDeck(); }
         updateHostUI();
         updateWbUI();
+        ccClearIfNotHost();
         renderParticipants();
         renderWaitingQueue();
         toast(state.brand === "bh"
@@ -1736,18 +1739,20 @@
         break;
 
       case "cap_status": {  // hosts only (John 1 Dec): every participant's subtitle settings
+        if (!isModerator()) break;
         state.capStat = new Map(Object.entries(msg.peers || {}));
+        for (const m of [state.capLive, state.capHeard]) for (const k of [...m.keys()]) if (!state.capStat.has(k)) m.delete(k);
         ccRefreshAll();
         break;
       }
 
       case "cap_live": {  // hosts only: a phrase was transcribed (or failed); who received it
+        if (!isModerator() || !state.peers.has(msg.peerId)) break;
         const now = Date.now();
         state.capLive.set(msg.peerId, { at: now, status: String(msg.status || ""), missing: Array.isArray(msg.missing) ? msg.missing : [] });
         (Array.isArray(msg.readers) ? msg.readers : []).forEach((r) => state.capHeard.set(r, now));
         ccRefreshAll();
-        clearTimeout(state.ccTimer);
-        state.ccTimer = setTimeout(ccRefreshAll, CC_LIVE_MS + 100);
+        setTimeout(ccRefreshAll, CC_LIVE_MS + 100);  // each light goes out on its own time (review a9f61d1)
         break;
       }
 
@@ -3246,7 +3251,16 @@
       ? `<span class="cc-part cc-err" title="${escapeHtml(es ? "No se pudo traducir la última frase a" : "The last phrase could not be translated into")} ${live.missing.map(up).join(", ")}">⚠ ${live.missing.map(up).join(" ")}</span>` : "";
     return `<span class="cc-badge">CC ${sp}${rd}${miss}</span>`;
   }
-  function ccRefreshAll() {
+  function ccClearIfNotHost() {  // a demoted co-host's page drops the hosts' view at once (review a9f61d1)
+    if (isModerator() || !(state.capStat.size || state.capLive.size || state.capHeard.size)) return;
+    state.capStat = new Map(); state.capLive = new Map(); state.capHeard = new Map();
+    ccRefreshAll();
+  }
+  function ccRefreshAll() {  // at most one repaint per frame, however many messages arrive
+    if (state.ccFrame) return;
+    state.ccFrame = requestAnimationFrame(() => { state.ccFrame = 0; ccRepaint(); });
+  }
+  function ccRepaint() {
     document.querySelectorAll(".video-tile[data-peer]").forEach((tile) => {
       let el = tile.querySelector(".tile-cc");
       if (!el) { el = document.createElement("div"); el.className = "tile-cc"; tile.appendChild(el); }

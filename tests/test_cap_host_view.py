@@ -109,8 +109,7 @@ async def run() -> None:
             # 5. live lights: a phrase goes to the moderators only, with its readers and failed languages
             c, cm = await enter("Pamela")
             room = server.ROOMS[code]
-            room.peers[am["peerId"]].cap_missing = ("es",)
-            await server.send_cap_live(room, room.peers[am["peerId"]], "ok")
+            await server.send_cap_live(room, room.peers[am["peerId"]], "ok", ["es"])
             lv = await recv_until(j, {"cap_live"})
             assert lv["peerId"] == am["peerId"] and lv["status"] == "ok" and lv["readers"] == [am["peerId"]] and lv["missing"] == ["es"], lv
             lv2 = await recv_until(b, {"cap_live"})
@@ -120,6 +119,65 @@ async def run() -> None:
             lv = await recv_until(j, {"cap_live"})
             assert lv["status"] == "unavailable" and lv["readers"] == [] and lv["missing"] == [], lv
             print("[PASS] live phrase lights reach hosts/co-hosts only, with readers and untranslated languages"); n += 1
+
+            # 6. a real phrase over HTTP: transcribed, translated into EN, the Bengali translation fails -> the hosts see it
+            server.AI_TOKEN, server.AI_ACCOUNT_ID = "ci-token", "ci-account"
+            server._AI_STATE["ok"] = True  # as after a verified token (no network in this test)
+            server._to_wav16k = lambda raw: b"\0" * 44 + b"\1\0" * 16000  # 1 s of 'audio'
+
+            async def fake_raw(model, query, body, ctype, timeout):  # Nova-3: Spanish
+                return {"results": {"channels": [{"alternatives": [{"transcript": "hola hermanos",
+                        "words": [{"language": "es"}, {"language": "es"}]}]}]}}
+
+            async def fake_run(model, payload, timeout):  # Llama: English fine, Bengali times out
+                sysmsg = payload["messages"][0]["content"]
+                return None if "into Bengali" in sysmsg else {"response": "hello brothers"}
+            server._ai_run_raw, server._ai_run = fake_raw, fake_run
+            await j.send_json({"type": "caption_prefs", "read": "en", "speak": "en"})
+            await a.send_json({"type": "caption_prefs", "read": "bn", "speak": "bn"})
+            await c.send_json({"type": "caption_prefs", "read": "", "speak": "es"})
+            await asyncio.sleep(0.8)
+            hdr = {**BH, "X-Peer-Id": cm["peerId"], "X-Cap-Ticket": cm["capTicket"]}
+            rr = await anon.post(f"{base}/api/rooms/{code}/caption", data=b"x" * 2000, headers=hdr)
+            assert rr.status == 200 and (await rr.json())["status"] == "ok", (rr.status, await rr.text())
+            lv = await recv_until(j, {"cap_live"})
+            assert lv["peerId"] == cm["peerId"] and lv["status"] == "ok" and lv["missing"] == ["bn"], lv
+            assert sorted(lv["readers"]) == sorted([am["peerId"], room.host_id]), lv
+            print("[PASS] a real phrase: the hosts see who spoke, who received it, and that Bengali failed"); n += 1
+
+            # 7. a translation skipped for the daily budget is shown too (not a silent 'ok')
+            real_charge = server._cap_charge
+            server._cap_charge = lambda code_, n_, force=False: force or n_ < 15  # transcription (about 8) fits, translation (about 21) not
+            rr = await anon.post(f"{base}/api/rooms/{code}/caption", data=b"x" * 2000, headers=hdr)
+            st7 = (await rr.json())["status"]
+            assert st7 == "ok", st7
+            lv = await recv_until(j, {"cap_live"})
+            assert lv["missing"] == ["bn", "en"], lv
+            server._cap_charge = real_charge
+            print("[PASS] translations skipped for the budget show as missing"); n += 1
+
+            # 8. a demoted co-host gets nothing more, even when asking
+            await j.send_json({"type": "remove_cohost", "peerId": bm["peerId"]})
+            await recv_until(b, {"role_changed"})
+            await a.send_json({"type": "caption_prefs", "read": "it", "speak": "bn"})
+            await a.send_json({"type": "cap_capturing", "on": True})
+            await b.send_json({"type": "cap_status_get"})
+            await server.send_cap_live(room, room.peers[am["peerId"]], "ok", [])
+            assert await never(b, {"cap_status", "cap_live"}, 1.5)
+            print("[PASS] a demoted co-host receives nothing more"); n += 1
+
+            # 9. a page toggling its flag fast cannot flood the hosts (one update per 300 ms, only on change)
+            got = 0
+            for k in range(60):
+                await c.send_json({"type": "cap_capturing", "on": k % 2 == 0})
+            try:
+                while True:
+                    m = (await asyncio.wait_for(j.receive(), timeout=1.0)).json()
+                    got += m.get("type") == "cap_status"
+            except asyncio.TimeoutError:
+                pass
+            assert got <= 3, got
+            print(f"[PASS] 60 fast toggles -> {got} hosts' updates"); n += 1
             for w in (a, b, c, j):
                 await w.close()
         await runner.cleanup()

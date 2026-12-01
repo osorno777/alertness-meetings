@@ -123,6 +123,8 @@ def main() -> None:
                 assert "lee BN" in cc and "habla" in cc, cc
                 assert pg.evaluate("() => !document.querySelector('.video-tile.local .tile-cc .cc-speak').classList.contains('cc-idle')"), "mic should show as transcribed"
                 print(f"[PASS] host tile shows the subtitle status: {cc!r}")
+                pg.wait_for_selector(".video-tile.local .cc-speak.cc-live", timeout=20000)  # the green speaking light
+                print("[PASS] host tile lights up while a phrase is transcribed")
                 assert "স্বাগতম" in line and "Pastor Prueba" in line, line
                 assert any(("whisper" in c or "nova" in c) for c in CALLS) and any("llama" in c for c in CALLS), CALLS
                 print(f"[PASS] phone: fake mic -> phrase posted -> Whisper + translator -> Bengali caption shown ({line!r})")
