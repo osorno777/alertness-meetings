@@ -1063,9 +1063,9 @@
         <div class="sched-actions">
           <button class="btn btn-primary btn-xs" data-sch-start="${escapeHtml(s.id)}">${lang === "es" ? "Iniciar" : "Start"}</button>
           <button class="btn btn-secondary btn-xs" data-sch-copy="${escapeHtml(s.id)}">${lang === "es" ? "Copiar" : "Copy"}</button>
-          <button class="btn btn-ghost btn-xs" data-sch-email="${escapeHtml(s.id)}" title="Email">📧</button>
-          <button class="btn btn-ghost btn-xs" data-sch-wa="${escapeHtml(s.id)}" title="WhatsApp">💬</button>
-          <button class="btn btn-ghost btn-xs" data-sch-tg="${escapeHtml(s.id)}" title="Telegram">✈️</button>
+          <button class="btn btn-ghost btn-xs" data-sch-email="${escapeHtml(s.id)}" title="Email"><img class="ico-brand" src="/static/icons/email.svg" alt="" /></button>
+          <button class="btn btn-ghost btn-xs" data-sch-wa="${escapeHtml(s.id)}" title="WhatsApp"><img class="ico-brand" src="/static/icons/whatsapp.svg" alt="" /></button>
+          <button class="btn btn-ghost btn-xs" data-sch-tg="${escapeHtml(s.id)}" title="Telegram"><img class="ico-brand" src="/static/icons/telegram.svg" alt="" /></button>
           <a class="btn btn-ghost btn-xs" href="/api/schedules/${encodeURIComponent(s.id)}/ics">📅 .ics</a>
           <button class="btn btn-ghost btn-xs" data-sch-edit="${escapeHtml(s.id)}">✏️</button>
           <button class="btn btn-ghost btn-xs" data-sch-del="${escapeHtml(s.id)}">🗑️</button>

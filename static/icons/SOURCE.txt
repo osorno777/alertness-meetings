@@ -1,0 +1,3 @@
+whatsapp.svg, telegram.svg: Simple Icons 11.14.0 (https://simpleicons.org), CC0 1.0, brand colours added.
+email.svg: drawn for this app (generic envelope).
+Used as share-button marks (John 1 Dec 2026: 'use the Telegram, email and WhatsApp official symbols').

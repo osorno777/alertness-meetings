@@ -8,7 +8,7 @@
   <link id="manifestLink" rel="manifest" href="/manifest.webmanifest?brand=alertness" />
   <link id="iconLink" rel="icon" type="image/png" href="/static/icon-alertness-192.png" />
   <link id="appleIconLink" rel="apple-touch-icon" href="/static/icon-alertness-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261201c" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261201d" />
 </head>
 <body>
   <!-- ==================== WORKPLACE SHELL (HOME / SCHEDULE / RECORDINGS / STREAMING / DOWNLOAD) ==================== -->
@@ -721,9 +721,9 @@
           <div class="panel-footer-actions" style="flex-wrap:wrap;">
             <button id="btnPanelInvite" class="btn btn-secondary btn-sm" type="button" data-i18n="copy_invite">Copy Invite</button>
             <button id="btnPanelRsvp" class="btn btn-secondary btn-sm mod-only hidden" type="button">📋 Asistencia</button>
-        <button id="btnShareEmail" class="btn btn-ghost btn-xs" type="button" title="Email Invite">📧 Email</button>
-            <button id="btnShareWa" class="btn btn-ghost btn-xs" type="button" title="WhatsApp Invite">💬 WA</button>
-            <button id="btnShareTg" class="btn btn-ghost btn-xs" type="button" title="Telegram Invite">✈️ TG</button>
+        <button id="btnShareEmail" class="btn btn-ghost btn-xs" type="button" title="Email"><img class="ico-brand" src="/static/icons/email.svg" alt="" /> Email</button>
+            <button id="btnShareWa" class="btn btn-ghost btn-xs" type="button" title="WhatsApp"><img class="ico-brand" src="/static/icons/whatsapp.svg" alt="" /> WhatsApp</button>
+            <button id="btnShareTg" class="btn btn-ghost btn-xs" type="button" title="Telegram"><img class="ico-brand" src="/static/icons/telegram.svg" alt="" /> Telegram</button>
             <button id="btnPanelMuteAll" class="btn btn-ghost btn-sm mod-only hidden" type="button" data-i18n="mute_all">Mute All</button>
             <button id="btnReclaimHost" class="btn btn-primary btn-xs hidden" type="button" data-i18n="reclaim_host">Reclaim Host</button>
           </div>
@@ -951,9 +951,9 @@
       <div class="pop-title" id="invPopTitle">Invitar a la reunión</div>
       <textarea id="invText" rows="7" spellcheck="false"></textarea>
       <div class="inv-btns">
-        <button id="btnInvWa" class="btn btn-primary btn-sm" type="button">WhatsApp</button>
-        <button id="btnInvTg" class="btn btn-primary btn-sm" type="button">Telegram</button>
-        <button id="btnInvEmail" class="btn btn-primary btn-sm" type="button">Email</button>
+        <button id="btnInvWa" class="btn btn-secondary btn-sm" type="button"><img class="ico-brand" src="/static/icons/whatsapp.svg" alt="" /> WhatsApp</button>
+        <button id="btnInvTg" class="btn btn-secondary btn-sm" type="button"><img class="ico-brand" src="/static/icons/telegram.svg" alt="" /> Telegram</button>
+        <button id="btnInvEmail" class="btn btn-secondary btn-sm" type="button"><img class="ico-brand" src="/static/icons/email.svg" alt="" /> Email</button>
         <button id="btnInvCopy" class="btn btn-secondary btn-sm" type="button">Copiar</button>
         <button id="btnInvShare" class="btn btn-secondary btn-sm hidden" type="button">Compartir…</button>
       </div>
@@ -1272,6 +1272,6 @@
   <script src="/static/vbg.js?v=20261201c"></script>
   <script src="/static/wb.js?v=20261129f"></script>
   <script src="/static/hymn_synth.js?v=20261129f"></script>
-  <script src="/static/app.js?v=20261201k"></script>
+  <script src="/static/app.js?v=20261201l"></script>
 </body>
 </html>
