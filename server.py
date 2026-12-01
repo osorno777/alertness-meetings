@@ -892,32 +892,29 @@ async def send_cap_status(room: "Room", only: Any = None) -> None:
     """Send the subtitle view to ONE moderator's socket (on request), or to every host/co-host if it changed."""
     snap = cap_status_of(room)
     if only is None:
-        if _CAP_STATUS_LAST.get(room.code) == snap:
+        if room.cap_status_last == snap:
             return  # nothing changed: no message (review a9f61d1: a toggling page flooded the hosts)
-        _CAP_STATUS_LAST[room.code] = snap
+        room.cap_status_last = snap
     msg = {"type": "cap_status", "peers": snap}
     socks = [only] if only is not None else [p.ws for pid, p in list(room.peers.items()) if room.is_moderator(pid)]
     await asyncio.gather(*[send_json(w, msg) for w in socks], return_exceptions=True)
 
 
-_CAP_STATUS_PENDING: set = set()       # room codes with a hosts' view update already scheduled
-_CAP_STATUS_LAST: dict[str, Any] = {}  # last view sent to the hosts, per room code
 _CAP_LIVE_TASKS: set = set()
 
 
 def schedule_cap_status(room: "Room") -> None:
     """At most one hosts' view update per room every 300 ms, and only if something changed."""
-    if room.code in _CAP_STATUS_PENDING:
+    if room.cap_status_pending:
         return
-    _CAP_STATUS_PENDING.add(room.code)
+    room.cap_status_pending = True
 
     async def _later() -> None:
         try:
             await asyncio.sleep(0.3)
         finally:
-            _CAP_STATUS_PENDING.discard(room.code)
+            room.cap_status_pending = False
         if ROOMS.get(room.code) is not room:
-            _CAP_STATUS_LAST.pop(room.code, None)
             return
         await send_cap_status(room)
     t = asyncio.get_running_loop().create_task(_later())
@@ -1006,7 +1003,7 @@ def _to_wav16k(raw: bytes) -> bytes | None:
         return None
 
 
-async def caption_phrase(room: "Room", peer: "Peer", raw: bytes, info: dict | None = None) -> str:
+async def caption_phrase(room: "Room", peer: "Peer", raw: bytes, ph_report: dict | None = None) -> str:
     """Transcribe one phrase, translate it into every language someone in the room reads, send it to the readers.
     Returns a short status for the HTTP answer."""
     t0 = time.time()
@@ -1115,8 +1112,8 @@ async def caption_phrase(room: "Room", peer: "Peer", raw: bytes, info: dict | No
             if extra > 0:
                 _cap_charge(room.code, extra, force=True)
         mt_ms = int((time.time() - t_mt) * 1000) if tr else 0
-        if info is not None:  # (not "out": that name is the translated text in the loop above)
-            info["missing"] = [t for t in wanted if t not in tr]
+        if ph_report is not None:  # a name used nowhere else here ("out" and "info" are locals above)
+            ph_report["missing"] = [t for t in wanted if t not in tr]
     msg = {"type": "caption", "peerId": peer.peer_id, "name": peer.name, "lang": src, "text": text, "tr": tr,
            "at": int(time.time() * 1000), "ms": int((time.time() - t0) * 1000), "sttMs": stt_ms, "mtMs": mt_ms}
     await asyncio.gather(*[send_json(p.ws, msg) for p in list(room.peers.values()) if p.cap_read], return_exceptions=True)
@@ -1492,11 +1489,11 @@ async def handle_caption_audio(request: web.Request) -> web.Response:
         return web.json_response({"error": "too_big"}, status=413)
     _CAP_WAITING["n"] += 1
     try:
-        info: dict = {}
-        status = await caption_phrase(room, peer, raw, info)
+        ph_report: dict = {}
+        status = await caption_phrase(room, peer, raw, ph_report)
         if status not in ("too_short", "left") and ROOMS.get(room.code) is room:
             # in the background: a slow host phone never delays this reply (review a9f61d1)
-            t = asyncio.get_running_loop().create_task(send_cap_live(room, peer, status, info.get("missing", ())))
+            t = asyncio.get_running_loop().create_task(send_cap_live(room, peer, status, ph_report.get("missing", ())))
             _CAP_LIVE_TASKS.add(t); t.add_done_callback(_CAP_LIVE_TASKS.discard)
         if _CF_OUT.pop("announce", False):  # the limit was just found: every room with subtitles hears it once
             for r in list(ROOMS.values()):
@@ -1750,6 +1747,8 @@ class Room:
     empty_since: float = 0.0  # when the room last became empty (media purge ages from here)
     host_capable: set = field(default_factory=set)
     readmit: dict = field(default_factory=dict)  # re-entry pass -> (issued at, name casefold); admitted = no waiting again
+    cap_status_pending: bool = False  # a hosts' subtitle-view update is already scheduled (John 1 Dec)
+    cap_status_last: Any = None       # the last subtitle view sent to the hosts
     peers: dict[str, Peer] = field(default_factory=dict)
     waiting: dict[str, Peer] = field(default_factory=dict)
     chat: list[dict[str, Any]] = field(default_factory=list)

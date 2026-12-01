@@ -145,6 +145,25 @@ async def run() -> None:
             assert sorted(lv["readers"]) == sorted([am["peerId"], room.host_id]), lv
             print("[PASS] a real phrase: the hosts see who spoke, who received it, and that Bengali failed"); n += 1
 
+            # 6b. a BENGALI speaker goes through Whisper (Nova has no Bengali): the failed translation still reaches the hosts
+            async def fake_run_w(model, payload, timeout):
+                if "audio" in payload:  # Whisper
+                    return {"text": "স্বাগতম ভাইয়েরা", "transcription_info": {"language": "bn"}}
+                return None if "into Spanish" in payload["messages"][0]["content"] else {"response": "welcome brothers"}
+            server._ai_run = fake_run_w
+            await a.send_json({"type": "caption_prefs", "read": "bn", "speak": "bn"})
+            await c.send_json({"type": "caption_prefs", "read": "es", "speak": "es"})
+            await asyncio.sleep(0.8)
+            hdr_a = {**BH, "X-Peer-Id": am["peerId"], "X-Cap-Ticket": am["capTicket"]}
+            rr = await anon.post(f"{base}/api/rooms/{code}/caption", data=b"x" * 2000, headers=hdr_a)
+            assert (await rr.json())["status"] == "ok"
+            lv = await recv_until(j, {"cap_live"})
+            assert lv["peerId"] == am["peerId"] and lv["missing"] == ["es"], lv
+            print("[PASS] a Bengali speaker (Whisper path): the hosts see the failed Spanish translation"); n += 1
+            server._ai_run = fake_run
+            await c.send_json({"type": "caption_prefs", "read": "", "speak": "es"})
+            await asyncio.sleep(0.5)
+
             # 7. a translation skipped for the daily budget is shown too (not a silent 'ok')
             real_charge = server._cap_charge
             server._cap_charge = lambda code_, n_, force=False: force or n_ < 15  # transcription (about 8) fits, translation (about 21) not
