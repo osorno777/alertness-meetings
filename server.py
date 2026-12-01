@@ -789,9 +789,22 @@ def _cap_lang(v: Any) -> str:
     return s if s in CAPTION_LANGS else ""
 
 
+# Cloudflare Workers FREE plan: 429 code 4006 "used up your daily free allocation" until 00:00 UTC (30 Nov 2026)
+_CF_OUT = {"until": 0.0}
+
+
+def _cf_limit_hit(status: int, body: str) -> None:
+    if status == 429 and ("4006" in body or "daily free allocation" in body):
+        nxt = (int(time.time()) // 86400 + 1) * 86400  # next 00:00 UTC
+        if _CF_OUT["until"] < nxt:
+            print("[meetings] subtitles: Cloudflare daily free allocation used up; paused until 00:00 UTC", flush=True)
+        _CF_OUT["until"] = float(nxt)
+
+
 def captions_state(room: "Room") -> dict[str, Any]:
     langs = sorted({p.cap_read for p in room.peers.values() if p.cap_read})
-    return {"available": captions_available(), "active": captions_available() and bool(langs), "langs": langs}
+    return {"available": captions_available(), "active": captions_available() and bool(langs), "langs": langs,
+            "limit": time.time() < _CF_OUT["until"]}
 
 
 async def _ai_run(model: str, payload: dict[str, Any], timeout: float) -> dict[str, Any] | None:
@@ -803,6 +816,7 @@ async def _ai_run(model: str, payload: dict[str, Any], timeout: float) -> dict[s
             async with s.post(url, json=payload, headers={"Authorization": f"Bearer {AI_TOKEN}", **TURN_UA}) as r:
                 if r.status != 200:
                     print(f"[meetings] subtitles: {model} answered {r.status}", flush=True)
+                    _cf_limit_hit(r.status, (await r.text())[:2000])
                     return None
                 d = await r.json(content_type=None)
         res = d.get("result") if isinstance(d, dict) else None
@@ -821,6 +835,7 @@ async def _ai_run_raw(model: str, query: str, body: bytes, ctype: str, timeout: 
             async with s.post(url, data=body, headers={"Authorization": f"Bearer {AI_TOKEN}", "Content-Type": ctype, **TURN_UA}) as r:
                 if r.status != 200:
                     print(f"[meetings] subtitles: {model} answered {r.status}", flush=True)
+                    _cf_limit_hit(r.status, (await r.text())[:2000])
                     return None
                 d = await r.json(content_type=None)
         res = d.get("result") if isinstance(d, dict) else None
@@ -869,6 +884,8 @@ async def caption_phrase(room: "Room", peer: "Peer", raw: bytes) -> str:
     Returns a short status for the HTTP answer."""
     t0 = time.time()
     _cap_day_load()
+    if time.time() < _CF_OUT["until"]:
+        return "daily_cap"  # Cloudflare's free allocation is used up until 00:00 UTC: never call it again today
     if _CAP_DAY["n"] >= CAPTION_DAILY_NEURONS or _CAP_DAY["rooms"].get(room.code, 0.0) >= CAPTION_DAILY_NEURONS * CAPTION_ROOM_SHARE:
         return "daily_cap"
     if time.time() < _CAP_FAIL["until"]:
@@ -1341,7 +1358,10 @@ async def handle_caption_audio(request: web.Request) -> web.Response:
         return web.json_response({"error": "too_big"}, status=413)
     _CAP_WAITING["n"] += 1
     try:
+        limited = time.time() < _CF_OUT["until"]
         status = await caption_phrase(room, peer, raw)
+        if not limited and time.time() < _CF_OUT["until"]:  # this phrase found the limit: tell everyone in the room once
+            await broadcast(room, {"type": "captions_state", "captions": captions_state(room)})
     finally:
         _CAP_WAITING["n"] -= 1
     code = 429 if status in ("daily_cap", "rate_limited") else 200

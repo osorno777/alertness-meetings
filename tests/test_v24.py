@@ -169,7 +169,7 @@ async def run() -> None:
             j = await john.ws_connect(f"{wsb}/ws", headers=BH)
             await j.send_json({"type": "join", "room": code, "name": "Pastor John", "hostToken": r1["hostToken"]})
             jj = await recv_until(j, "joined", raw_log=raw)
-            assert jj["modToken"] and jj["capTicket"] and jj["captions"] == {"available": True, "active": False, "langs": []}, jj.get("captions")
+            assert jj["modToken"] and jj["capTicket"] and jj["captions"] == {"available": True, "active": False, "langs": [], "limit": False}, jj.get("captions")
             room = server.ROOMS[code]
 
             v, vj = await join_guest(anon, wsb, code, "Valentin", j, raw)
@@ -244,7 +244,7 @@ async def run() -> None:
             assert r.status == 409 and (await r.json())["error"] == "captions_off", r.status
             await ph.send_json({"type": "caption_prefs", "read": "bn", "speak": ""})
             cs = await recv_until(j, "captions_state")
-            assert cs["captions"] == {"available": True, "active": True, "langs": ["bn"]}, cs
+            assert cs["captions"] == {"available": True, "active": True, "langs": ["bn"], "limit": False}, cs
             await p.send_json({"type": "caption_prefs", "read": "it"})
             await recv_until(j, "captions_state")
             print("[PASS] subtitles: turn on when someone picks a language; everyone is told (notice)"); n += 1

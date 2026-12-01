@@ -235,7 +235,7 @@
   const state = {
     brand: "alertness",
     tab: "home",
-    waitingRoomMode: true,  // public internet: Waiting Room by default; the host can choose Admit Directly
+    waitingRoomMode: false,  // John 30 Nov: Admit Directly by default; the host can choose the Waiting Room
     rawStream: null,       // raw getUserMedia camera+mic
     localStream: null,     // active outgoing stream (audio + possibly VBG-processed video)
     screenStream: null,
@@ -1582,6 +1582,12 @@
       case "captions_state": {
         const was = Boolean(state.captions && state.captions.active);
         state.captions = msg.captions || { available: false, active: false, langs: [] };
+        if (state.captions.limit && !state.capLimitShown) {
+          state.capLimitShown = true;
+          toast(state.brand === "bh" || state.capRead === "es"
+            ? "⚠ Subtítulos en pausa: se acabó la cuota gratuita diaria de Cloudflare. Vuelven a las 00:00 UTC (21:00 en Chile)."
+            : "⚠ Subtitles paused: Cloudflare's free daily allowance is used up. They return at 00:00 UTC.", 12000);
+        }
         if (!was && state.captions.active) {
           toast(state.brand === "bh" || state.capRead === "es"
             ? "💬 Subtítulos automáticos activos: lo que se dice se transcribe (Cloudflare)."
