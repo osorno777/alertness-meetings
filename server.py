@@ -794,10 +794,18 @@ _CF_OUT = {"until": 0.0}
 
 
 def _cf_limit_hit(status: int, body: str) -> None:
-    if status == 429 and ("4006" in body or "daily free allocation" in body):
+    if status != 429:
+        return
+    try:
+        errs = json.loads(body).get("errors") or []
+        hit = any(isinstance(e, dict) and str(e.get("code")) == "4006" for e in errs)
+    except Exception:
+        hit = "daily free allocation" in body
+    if hit:
         nxt = (int(time.time()) // 86400 + 1) * 86400  # next 00:00 UTC
         if _CF_OUT["until"] < nxt:
             print("[meetings] subtitles: Cloudflare daily free allocation used up; paused until 00:00 UTC", flush=True)
+            _CF_OUT["announce"] = True  # tell every room once (review: not once per queued phrase)
         _CF_OUT["until"] = float(nxt)
 
 
@@ -909,6 +917,8 @@ async def caption_phrase(room: "Room", peer: "Peer", raw: bytes) -> str:
     async with _CAP_SEM:
         if time.time() - t0 > CAPTION_STALE_SEC:
             return "stale"
+        if time.time() < _CF_OUT["until"]:
+            return "daily_cap"  # the limit was found while this phrase waited its turn
 
         t_stt = time.time()
         res = None
@@ -921,6 +931,8 @@ async def caption_phrase(room: "Room", peer: "Peer", raw: bytes) -> str:
                 if float(u.get("neurons") or 0) > stt_est:
                     _cap_charge(room.code, float(u["neurons"]) - stt_est, force=True)
                 src = src or (spoken[0] if spoken else "")
+        if res is None and time.time() < _CF_OUT["until"]:
+            return "daily_cap"  # Nova found the limit: Whisper would be refused too
         if res is None:  # Whisper: languages Nova does not know, or Nova failed
             stt_model = AI_STT_FALLBACK if "nova" in AI_STT_MODEL else AI_STT_MODEL
             stt_in: dict[str, Any] = {"audio": base64.b64encode(wav).decode("ascii"), "task": "transcribe", "vad_filter": True}
@@ -1358,10 +1370,11 @@ async def handle_caption_audio(request: web.Request) -> web.Response:
         return web.json_response({"error": "too_big"}, status=413)
     _CAP_WAITING["n"] += 1
     try:
-        limited = time.time() < _CF_OUT["until"]
         status = await caption_phrase(room, peer, raw)
-        if not limited and time.time() < _CF_OUT["until"]:  # this phrase found the limit: tell everyone in the room once
-            await broadcast(room, {"type": "captions_state", "captions": captions_state(room)})
+        if _CF_OUT.pop("announce", False):  # the limit was just found: every room with subtitles hears it once
+            for r in list(ROOMS.values()):
+                if any(p.cap_read for p in r.peers.values()):
+                    await broadcast(r, {"type": "captions_state", "captions": captions_state(r)})
     finally:
         _CAP_WAITING["n"] -= 1
     code = 429 if status in ("daily_cap", "rate_limited") else 200
@@ -1608,7 +1621,7 @@ class Room:
     created_at: float = field(default_factory=time.time)
     empty_since: float = 0.0  # when the room last became empty (media purge ages from here)
     host_capable: set = field(default_factory=set)
-    readmit: dict = field(default_factory=dict)  # re-entry pass -> issued at (admitted once = no waiting room again)  # peers that joined with the host login (eligible to take the seat)
+    readmit: dict = field(default_factory=dict)  # re-entry pass -> (issued at, name casefold); admitted = no waiting again
     peers: dict[str, Peer] = field(default_factory=dict)
     waiting: dict[str, Peer] = field(default_factory=dict)
     chat: list[dict[str, Any]] = field(default_factory=list)
@@ -1709,7 +1722,8 @@ READMIT_SEC = 12 * 3600
 
 def readmit_ok(room: Room, token: Any) -> bool:
     t = str(token or "")[:40]
-    return bool(t) and time.time() - room.readmit.get(t, 0.0) < READMIT_SEC
+    v = room.readmit.get(t) if t else None
+    return bool(v) and time.time() - v[0] < READMIT_SEC
 
 
 async def admit_peer_to_room(room: Room, peer: Peer, make_host: bool = False, ice: list | None = None) -> None:
@@ -1738,9 +1752,11 @@ async def admit_peer_to_room(room: Room, peer: Peer, make_host: bool = False, ic
         peer.muted = True
     if not peer.rejoin_token:
         peer.rejoin_token = secrets.token_urlsafe(18)
-        room.readmit[peer.rejoin_token] = time.time()
+        room.readmit[peer.rejoin_token] = (time.time(), peer.name.casefold())
         if len(room.readmit) > READMIT_MAX:
-            for k in sorted(room.readmit, key=room.readmit.get)[:len(room.readmit) - READMIT_MAX]:
+            held = {p.rejoin_token for p in room.peers.values()}
+            old = sorted((k for k in room.readmit if k not in held), key=lambda k: room.readmit[k][0])
+            for k in old[:len(room.readmit) - READMIT_MAX]:
                 room.readmit.pop(k, None)
     existing = [p.public_info(room) for p in room.peers.values()]
     room.peers[peer.peer_id] = peer
@@ -3441,7 +3457,9 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 target = current_room.peers.get(str(data.get("peerId") or ""))
                 # Nobody (including a Co-Host) can kick the Primary Host
                 if target and target.peer_id != peer_id and target.peer_id != current_room.host_id:
-                    current_room.readmit.pop(target.rejoin_token, None)  # removed: the waiting room applies again
+                    gone = target.name.casefold()  # removed: every pass under that name is cancelled (other devices too)
+                    for k in [k for k, v in current_room.readmit.items() if k == target.rejoin_token or v[1] == gone]:
+                        current_room.readmit.pop(k, None)
                     await send_json(target.ws, {"type": "kicked"})
                     await target.ws.close()
 
@@ -3633,6 +3651,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                     current_room.spotlight_id = None
                 if not current_room.peers and not current_room.waiting:
                     current_room.empty_since = time.time()
+                    current_room.readmit.clear()  # the meeting is over: the next one starts with the waiting room again
                     # Drop in-memory chat and whiteboard immediately when the room empties
                     current_room.chat.clear()
                     current_room.wb_strokes.clear()

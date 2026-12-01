@@ -676,7 +676,14 @@
     updatePreviewUI();
   }
 
-  async function rebuildLocalOutgoingStream() {
+  let rebuildChain = Promise.resolve();
+  function rebuildLocalOutgoingStream() {  // one rebuild at a time (review: concurrent noise-filter builds leaked)
+    const run = rebuildChain.then(() => rebuildLocalOutgoingStreamNow());
+    rebuildChain = run.catch(() => {});
+    return run;
+  }
+
+  async function rebuildLocalOutgoingStreamNow() {
     const tracks = [];
     if (state.rawStream) {
       state.rawStream.getAudioTracks().forEach((t) => { t.enabled = !state.muted; });
@@ -756,28 +763,44 @@
   }
 
   // ==================== NOISE SUPPRESSION (v2.6i, John 30 Nov: fan noise from a notebook) ====================
-  const NS = { ctx: null, node: null, src: null, track: null, rawId: "", wasm: null, waitGesture: false };
+  const NS = { ctx: null, node: null, src: null, track: null, rawId: "", wasm: null, waitGesture: false, gestures: 0,
+               failed: false, watch: null };
   function nsLoadPref() { try { return localStorage.getItem("meetings_ns") !== "0"; } catch (_) { return true; } }
   function nsStop() {
+    clearTimeout(NS.watch); NS.watch = null;
     try { NS.node && NS.node.port.postMessage("destroy"); } catch (_) {}
     try { NS.src && NS.src.disconnect(); } catch (_) {}
     try { NS.track && NS.track.stop(); } catch (_) {}
     try { NS.ctx && NS.ctx.close(); } catch (_) {}
     NS.ctx = NS.node = NS.src = NS.track = null; NS.rawId = "";
   }
+  function nsFail() {  // this device cannot run the filter: plain microphone for the rest of the session
+    NS.failed = true;
+    nsStop();
+    rebuildLocalOutgoingStream();
+  }
+  function nsArmGesture() {  // the first tap/click/key unlocks audio; at most 3 tries (review: no rebuild on every tap)
+    if (NS.waitGesture || NS.gestures >= 3) return;
+    NS.waitGesture = true;
+    NS.gestures += 1;
+    const go = () => {
+      ["pointerup", "touchend", "keydown"].forEach((ev) => document.removeEventListener(ev, go, true));
+      NS.waitGesture = false;
+      rebuildLocalOutgoingStream();
+    };
+    ["pointerup", "touchend", "keydown"].forEach((ev) => document.addEventListener(ev, go, { capture: true }));
+  }
   async function nsTrack(raw) {
-    if (!state.nsOn || typeof AudioWorkletNode === "undefined") { nsStop(); return raw; }
+    if (!state.nsOn || NS.failed || typeof AudioWorkletNode === "undefined") { nsStop(); return raw; }
     if (NS.track && NS.rawId === raw.id && NS.track.readyState === "live" && NS.ctx && NS.ctx.state === "running") return NS.track;
     nsStop();
+    let ctx = null;
     try {
-      const ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
+      ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
       if (ctx.state !== "running") { try { await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 400))]); } catch (_) {} }
       if (ctx.state !== "running") {  // no click yet on this page: plain microphone now, filter after the first click
         ctx.close().catch(() => {});
-        if (!NS.waitGesture) {
-          NS.waitGesture = true;
-          document.addEventListener("pointerdown", () => { NS.waitGesture = false; rebuildLocalOutgoingStream(); }, { once: true, capture: true });
-        }
+        nsArmGesture();
         return raw;
       }
       if (!NS.wasm) {
@@ -789,18 +812,43 @@
       await ctx.audioWorklet.addModule("/static/vendor/rnnoise/rnnoiseWorklet.js?v=042");
       const src = ctx.createMediaStreamSource(new MediaStream([raw]));
       const node = new AudioWorkletNode(ctx, "@sapphi-red/web-noise-suppressor/rnnoise",
-        { processorOptions: { maxChannels: 1, wasmBinary: NS.wasm.slice(0) } });
+        { channelCount: 1, channelCountMode: "explicit", outputChannelCount: [1],
+          processorOptions: { maxChannels: 1, wasmBinary: NS.wasm.slice(0) } });
       const dest = ctx.createMediaStreamDestination();
       src.connect(node).connect(dest);
       Object.assign(NS, { ctx, node, src, rawId: raw.id, track: dest.stream.getAudioTracks()[0] });
+      ctx.onstatechange = () => {  // a phone call or the OS took the audio: resume, else the plain microphone
+        if (ctx !== NS.ctx || ctx.state === "running" || ctx.state === "closed") return;
+        ctx.resume().catch(() => {}).then(() => { if (ctx === NS.ctx && ctx.state !== "running") nsFail(); });
+      };
+      // Silence guard: if the microphone has sound but the filter gives none after 4 s, use the plain microphone.
+      const aIn = ctx.createAnalyser(), aOut = ctx.createAnalyser();
+      src.connect(aIn); node.connect(aOut);
+      const level = (an) => { const b = new Float32Array(an.fftSize); an.getFloatTimeDomainData(b); let t = 0; for (const x of b) t += x * x; return Math.sqrt(t / b.length); };
+      let heard = 0, out = 0;
+      const check = (n) => {
+        if (ctx !== NS.ctx) return;
+        heard = Math.max(heard, level(aIn)); out = Math.max(out, level(aOut));
+        if (n > 0) { NS.watch = setTimeout(() => check(n - 1), 400); return; }
+        if (heard > 0.003 && out < 1e-6) nsFail();
+      };
+      NS.watch = setTimeout(() => check(10), 400);
       return NS.track || raw;
     } catch (_) {
+      if (ctx && ctx !== NS.ctx) { try { ctx.close(); } catch (_) {} }  // review: the failed context was left running
+      NS.failed = true;  // do not retry (and leak) on every later rebuild
       nsStop();
       return raw;  // never silence: the plain microphone
     }
   }
   async function nsSet(on) {
+    if (state.recActive) {  // review: switching mid-recording would end the recorded voice track
+      toast(state.brand === "bh" ? "Cambia el filtro de ruido cuando termine la grabación." : "Change the noise filter after the recording ends.");
+      if ($("chkNoise")) $("chkNoise").checked = state.nsOn;
+      return;
+    }
     state.nsOn = Boolean(on);
+    NS.failed = false;
     try { localStorage.setItem("meetings_ns", state.nsOn ? "1" : "0"); } catch (_) {}
     if ($("chkNoise")) $("chkNoise").checked = state.nsOn;
     await rebuildLocalOutgoingStream();
@@ -1649,6 +1697,7 @@
       case "captions_state": {
         const was = Boolean(state.captions && state.captions.active);
         state.captions = msg.captions || { available: false, active: false, langs: [] };
+        if (!state.captions.limit) state.capLimitShown = false;  // next time (or next day) it is shown again
         if (state.captions.limit && !state.capLimitShown) {
           state.capLimitShown = true;
           toast(state.brand === "bh" || state.capRead === "es"
