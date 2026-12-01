@@ -69,7 +69,7 @@ window.VirtualBgEngine = (() => {
     try { tasksSeg && tasksSeg.close(); } catch (_) {}
     tasksSeg = null;
     tasksLoading = false;
-    segCostMs = 0; segInterval = 66; lastPairFrame = null; pairOn = false;
+    segCostMs = 0; segInterval = 66; lastPairFrame = null; pairOn = false; fastModel = false;
     ensureTasksSegmenter();
   }
 
@@ -250,7 +250,7 @@ window.VirtualBgEngine = (() => {
   let pairFront = null, pairBack = null, pairBackCtx = null, lastPairFrame = null;
   // pair only when the model runs on every drawing tick (review 696e9fe: pairing must never lower the frame rate);
   // hysteresis stops flapping; masks must be fresh or the live video is shown (never a frozen picture)
-  const PAIR_ON_MS = 45, PAIR_OFF_MS = 70;
+  const PAIR_ON_MS = 45, PAIR_OFF_MS = 52;  // re-check bd8b01e: leave as soon as the model skips a tick
   let pairOn = false;
   function pairedMode() {
     if (!tasksSeg || !lastPairFrame) return false;
@@ -268,18 +268,19 @@ window.VirtualBgEngine = (() => {
     if (!ctx || !canvas || !srcVideo || srcVideo.readyState < 2) return;
     const w = canvas.width, h = canvas.height;
     const preset = PRESETS.find((p) => p.id === mode) || PRESETS[0];
+    const paired = pairedMode();  // decided once per frame: person and background from the same picture
     maskCtx.clearRect(0, 0, w, h);
     maskCtx.save();
     maskCtx.imageSmoothingEnabled = true;
     maskCtx.imageSmoothingQuality = "high";
     maskCtx.drawImage(lastMask, 0, 0, w, h);
     maskCtx.globalCompositeOperation = "source-in";
-    maskCtx.drawImage(pairedMode() ? lastPairFrame : srcVideo, 0, 0, w, h);
+    maskCtx.drawImage(paired ? lastPairFrame : srcVideo, 0, 0, w, h);
     maskCtx.restore();
     ctx.clearRect(0, 0, w, h);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
-    drawBackground(ctx, w, h, preset, pairedMode() ? lastPairFrame : null);
+    drawBackground(ctx, w, h, preset, paired ? lastPairFrame : null);
     ctx.drawImage(maskCanvas, 0, 0, w, h);
   }
 
@@ -312,6 +313,7 @@ window.VirtualBgEngine = (() => {
   }
 
   let segCostMs = 0;          // smoothed cost of one model run on THIS machine
+  let fastModel = false;      // the model is fast enough to run on every drawing tick
   let segInterval = 66;       // ms between model runs; adapts so drawing keeps camera speed
 
   let smallCanvas = null, smallCtx = null;
@@ -350,7 +352,8 @@ window.VirtualBgEngine = (() => {
     const cost = performance.now() - t0;
     segCostMs = segCostMs ? 0.8 * segCostMs + 0.2 * cost : cost;
     // a fast model runs on every drawing tick (24/s) so the paired picture stays fluid; a slow one backs off
-    segInterval = Math.min(1000, Math.max(segCostMs <= 14 ? 40 : 66, segCostMs * 3));
+    fastModel = fastModel ? segCostMs <= 16 : segCostMs <= 12;  // hysteresis on the cost, not only on pairing
+    segInterval = Math.min(1000, Math.max(fastModel ? 40 : 66, segCostMs * 3));
     if (tasksDelegate === "GPU" && gpuProbe.n < 12) {  // judge the GPU on its 3rd-12th runs (the first ones warm up)
       gpuProbe.n += 1;
       if (gpuProbe.n > 2) gpuProbe.sum += cost;
