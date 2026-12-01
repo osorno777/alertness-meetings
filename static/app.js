@@ -293,6 +293,7 @@
     capSpeak: "",          // native language ("" = detect)
     capAlso: [],           // other languages I may speak (John 30 Nov)
     capLines: [],
+    reconnect: { on: false, tries: 0, asHost: false },  // John 1 Dec: auto-reconnect after a dropped connection
     capStat: new Map(),    // hosts only: every participant's subtitle settings (John 1 Dec)
     capLive: new Map(),    // hosts only: last transcribed phrase per speaker {at, status, missing}
     capHeard: new Map(),   // hosts only: when each reader last received a subtitle
@@ -1407,6 +1408,39 @@
     }, 7000 + Math.random() * 2000);
   }
 
+  // ---- Auto-reconnect (John 1 Dec): an internet blip or a server restart no longer ends the meeting ----
+  const RECONNECT_DELAYS = [1000, 2000, 3000, 5000, 8000, 10000, 15000, 15000, 20000, 20000, 25000];
+  let reconnectTimer = null;
+  function reconnectSoon(firstDrop) {
+    const es = state.brand === "bh";
+    if (firstDrop) {
+      state.reconnect = { on: true, tries: 0, asHost: Boolean(state.isHost && state.hostAuthed) };
+      teardownCall(false);  // the local camera/microphone stay on; the call screen comes back when joined again
+      toast(es ? "Se perdió la conexión. Reconectando…" : "Connection lost. Reconnecting…", 5000);
+    }
+    const r = state.reconnect;
+    if (r.tries >= RECONNECT_DELAYS.length) {
+      state.reconnect = { on: false, tries: 0, asHost: false };
+      $("lobbyError").textContent = es ? "No se pudo reconectar. Toca Unirse para volver a entrar." : "Could not reconnect. Tap Join to enter again.";
+      $("lobbyError").classList.remove("hidden");
+      return;
+    }
+    const wait = RECONNECT_DELAYS[r.tries];
+    r.tries += 1;
+    $("lobbyError").textContent = (es ? "Reconectando a la reunión… (intento " : "Reconnecting to the meeting… (attempt ") + r.tries + ")";
+    $("lobbyError").classList.remove("hidden");
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(() => {
+      if (!state.reconnect.on || !$("callView").classList.contains("hidden")) return;
+      startNewOrJoin(state.reconnect.asHost, { ...state.lastJoin, _retry: true });
+    }, wait);
+  }
+  function reconnectStop() {
+    clearTimeout(reconnectTimer);
+    if (state.reconnect.on) $("lobbyError").classList.add("hidden");
+    state.reconnect = { on: false, tries: 0, asHost: false };
+  }
+
   async function startNewOrJoin(isCreate, overrideCfg = null) {
     clearTimeout(waitRetryTimer);
     $("lobbyError").classList.add("hidden");
@@ -1487,7 +1521,14 @@
     };
 
     ws.onclose = () => {
-      if (!$("callView").classList.contains("hidden") || !$("waitingView").classList.contains("hidden")) {
+      const inCall = !$("callView").classList.contains("hidden");
+      // John 1 Dec: an UNEXPECTED drop (this socket is still the current one: leave/kick/end clear state.ws first)
+      // reconnects by itself instead of throwing everyone out
+      if (state.ws === ws && (inCall || state.reconnect.on) && state.lastJoin) {
+        reconnectSoon(inCall);
+        return;
+      }
+      if (inCall || !$("waitingView").classList.contains("hidden")) {
         teardownCall(false);
       } else if (state.waitingForHost && !state.hostAuthed) {
         scheduleWaitRetry();  // still waiting for the host: a dropped socket (429, restart, blip) keeps the retry going
@@ -1500,7 +1541,7 @@
     if (msg.type !== "error" || msg.code !== "room_not_found") state.waitingForHost = false;
     switch (msg.type) {
       case "error":
-        if (msg.code !== "room_not_found") state.waitingForHost = false;
+        if (msg.code !== "room_not_found") { state.waitingForHost = false; if (state.reconnect.on) reconnectStop(); }
         if (msg.code === "room_not_found" && !state.hostAuthed && state.lastJoin) {
           state.waitingForHost = true;
           // The host has not opened the room yet: keep the guest here and try again every 8 s (up to ~30 min).
@@ -1564,6 +1605,7 @@
         state.modToken = msg.modToken || null;
         state.capTicket = msg.capTicket || null;
         state.capCapSent = null; state.capStatAsked = false; state.capStat = new Map(); state.capLive = new Map(); state.capHeard = new Map();
+        if (state.reconnect.on) { reconnectStop(); toast(state.brand === "bh" ? "✅ Reconectado" : "✅ Reconnected", 3000); }
         if (msg.captions) state.captions = msg.captions;
         state.slides = Array.isArray(msg.slides) ? msg.slides : [];
         state.activeSlide = msg.activeSlide || null;
@@ -3987,6 +4029,7 @@
   });
 
   function teardownCall(sendLeave = true) {
+    if (sendLeave) reconnectStop();  // the person chose to leave
     try { proy.idx = -1; proy.slides = []; $("proyCtl").classList.add("hidden"); if (camState.showing) camStopShowing(false); } catch (_) {}
     if (state.backGuard) { state.backGuard = false; try { history.back(); } catch (_) {} }
     state.waitingForHost = false;

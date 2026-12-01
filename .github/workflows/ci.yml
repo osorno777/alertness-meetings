@@ -53,6 +53,7 @@ jobs:
           python tests/test_captions_browser.py
           python tests/test_invite_browser.py
           python tests/test_rsvp_browser.py
+          python tests/test_reconnect_browser.py
           python tests/test_proyector_browser.py
       - name: Virtual background engine under the CSP (MediaPipe Tasks from jsDelivr, fake camera; advisory - needs the CDNs)
         continue-on-error: true
