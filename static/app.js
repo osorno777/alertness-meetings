@@ -1445,7 +1445,8 @@
           const recDefaults = state.brand === "bh" ? ["Disco local"] : ["Local Disk"];
           setTimeout(() => startRecording({ publishIvoox: false, destLabels: recDefaults }), 800);
         }
-        if (msg.capPrefs && typeof msg.capPrefs === "object" && !capLoad("capAsked")) {
+        if (msg.capPrefs && typeof msg.capPrefs === "object" && !capLoad("capChosen")
+            && !capLoad("capRead") && !capLoad("capSpeak") && !capLoad("capAlso")) {
           // John 30 Nov: this device has no choice yet: use the languages this person chose before (any device)
           const ok = (c) => CAP_LANGS.some(([x]) => x === c);
           state.capRead = ok(msg.capPrefs.read) ? msg.capPrefs.read : "";
@@ -1455,7 +1456,9 @@
           capStore("capAlso", state.capAlso.join(",")); capStore("capAsked", "1");
           capFillSelects();
         }
-        sendWs({ type: "caption_prefs", read: state.capRead, speak: state.capSpeak, also: state.capAlso });
+        // a choice made in the lobby (before joining) is remembered on the server too (review 36c87fb)
+        sendWs({ type: "caption_prefs", read: state.capRead, speak: state.capSpeak, also: state.capAlso,
+                 remember: capLoad("capChosen") === "1" });
         capUpdateUI();
         // John 30 Nov: ask every person (the host too: 'New Meeting' skips the lobby) once per device
         if (state.captions && state.captions.available && !capLoad("capAsked")) setTimeout(capAskOnce, 1500);
@@ -3085,6 +3088,7 @@
     if (!e.target || e.target.type !== "checkbox") return;
     const c = e.target.value;
     state.capAlso = e.target.checked ? [...new Set([...state.capAlso, c])].slice(0, 6) : state.capAlso.filter((x) => x !== c);
+    capStore("capChosen", "1");
     capStore("capAlso", state.capAlso.join(","));
     capStore("capAsked", "1");
     capRenderAlso();
@@ -3100,6 +3104,7 @@
   }
 
   function capSetPrefs(read, speak) {
+    capStore("capChosen", "1");  // the person chose (lobby or call): remember it for them
     if (speak !== undefined) { state.capAlso = state.capAlso.filter((c) => c !== speak); capStore("capAlso", state.capAlso.join(",")); }
     if (read !== undefined) { state.capRead = read; capStore("capRead", read); }
     if (speak !== undefined) { state.capSpeak = speak; capStore("capSpeak", speak); }
@@ -3375,7 +3380,7 @@
       lws.send(JSON.stringify({
         room: state.room.code,
         hostToken: state.modToken || state.hostToken,
-        peerId: state.myPeerId,  // the stream belongs to this person: it survives others leaving (John 30 Nov)
+        capTicket: state.capTicket,  // proves who starts the stream: it survives others leaving (John 30 Nov)
         destinations,
         overrideKeys,
       }));

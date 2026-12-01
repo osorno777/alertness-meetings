@@ -63,7 +63,7 @@ async def main() -> None:
         for _ in range(40):
             m = (await asyncio.wait_for(j.receive(), 4)).json()
             if m.get("type") == "joined":
-                mod, me = m.get("modToken"), m.get("peerId")
+                mod, me = m.get("modToken"), m.get("capTicket")
                 break
         async def drain(w):  # a real browser answers pings and reads everything
             async for _m in w:
@@ -85,7 +85,7 @@ async def main() -> None:
             print("  at  ~10 s the co-host LEFT the meeting (this cut the stream before the fix)")
         asyncio.create_task(cohost_leaves())
         st = await s.ws_connect(f"{wsb}/ws/stream", headers=BH)
-        await st.send_json({"room": r["room"]["code"], "hostToken": mod, "peerId": me, "custom": True,
+        await st.send_json({"room": r["room"]["code"], "hostToken": mod, "capTicket": me, "custom": True,
                             "customUrl": "rtmp://127.0.0.1:19350/live", "customKey": "testkey"})
         m = await asyncio.wait_for(st.receive(), 10)
         print("server:", m.data[:160])

@@ -712,11 +712,16 @@ def _cap_prefs_key(brand: str, name: str) -> str:
 def cap_prefs_get(brand: str, name: str) -> dict[str, Any] | None:
     """The subtitle languages this person (site + name) chose last time, on any device (John 30 Nov)."""
     if not _CAP_PREFS["loaded"]:
+        f = _cap_prefs_file()
         try:
-            d = json.loads(_cap_prefs_file().read_text(encoding="utf-8"))
-            _CAP_PREFS["data"] = d if isinstance(d, dict) else {}
+            d = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+            _CAP_PREFS["data"] = {k: v for k, v in d.items() if isinstance(v, dict)} if isinstance(d, dict) else {}
         except Exception:
             _CAP_PREFS["data"] = {}
+            try:  # never silently overwrite a damaged file: keep it aside
+                f.replace(f.with_name(f"caption_prefs.corrupt-{int(time.time())}.json"))
+            except Exception:
+                pass
         _CAP_PREFS["loaded"] = True
     v = _CAP_PREFS["data"].get(_cap_prefs_key(brand, name))
     return {k: v.get(k) for k in ("read", "speak", "also")} if isinstance(v, dict) else None
@@ -725,12 +730,30 @@ def cap_prefs_get(brand: str, name: str) -> dict[str, Any] | None:
 def cap_prefs_put(brand: str, name: str, read: str, speak: str, also: list[str]) -> None:
     if not str(name or "").strip():
         return
-    cap_prefs_get(brand, name)  # loads the file once
+    old = cap_prefs_get(brand, name)  # loads the file once
+    if old == {"read": read, "speak": speak, "also": list(also)[:6]}:
+        return  # nothing changed: no write
     data = _CAP_PREFS["data"]
     data[_cap_prefs_key(brand, name)] = {"read": read, "speak": speak, "also": list(also)[:6], "at": int(time.time())}
     if len(data) > CAP_PREFS_MAX:
-        for k in sorted(data, key=lambda k: (data[k] or {}).get("at", 0))[:len(data) - CAP_PREFS_MAX]:
+        for k in sorted(data, key=lambda k: data[k].get("at", 0) if isinstance(data[k], dict) else 0)[:len(data) - CAP_PREFS_MAX]:
             data.pop(k, None)
+    now = time.time()
+    if now - _CAP_PREFS.get("written", 0.0) < 2.0:  # at most one write every 2 s; the latest state is written later
+        if not _CAP_PREFS.get("pending"):
+            _CAP_PREFS["pending"] = True
+            try:
+                asyncio.get_running_loop().call_later(2.0, _cap_prefs_flush)
+            except RuntimeError:
+                _cap_prefs_flush()
+        return
+    _cap_prefs_flush()
+
+
+def _cap_prefs_flush() -> None:
+    _CAP_PREFS["pending"] = False
+    _CAP_PREFS["written"] = time.time()
+    data = _CAP_PREFS["data"]
     try:
         f = _cap_prefs_file()
         tmp = f.with_suffix(".tmp")
@@ -2011,6 +2034,18 @@ def _retire_mod_tokens(code: str, *toks: str) -> None:
     _RETIRED_MOD[code] = keep[-20:]
 
 
+_STREAM_WHY: dict[str, str] = {}
+
+
+def _stream_close(code: str, why: bytes) -> None:
+    """Stop this room's live stream (its /ws/stream socket); the stream handler cleans up and logs the STOP."""
+    st = _STREAM_TOKENS.get(code)
+    if st:
+        _STREAM_WHY[code] = why.decode("utf-8", "replace")
+        t = asyncio.get_running_loop().create_task(st[0].close(code=1008, message=why))
+        _CLOSE_TASKS.add(t); t.add_done_callback(_CLOSE_TASKS.discard)
+
+
 async def _rotate_mod_token(room: Room) -> None:
     """New moderator token whenever someone stops being host/co-host (removed, left); only the people who still
     moderate receive it. A live stream opened with the old token stops (review a0b4268)."""
@@ -2018,16 +2053,15 @@ async def _rotate_mod_token(room: Room) -> None:
     _retire_mod_tokens(room.code, old)
     new = secrets.token_urlsafe(18)
     st = _STREAM_TOKENS.get(room.code)
-    if st and secrets.compare_digest(_b(st[1]), _b(old)):
-        # John 30 Nov: the stream died whenever ANY host/co-host left. Keep it while the person who started it is still
-        # a moderator, or has left (their browser's stream connection ends by itself if the tab is gone); stop it when
-        # that person is still here but no longer a moderator, or when the page did not say who started it.
+    if st:
+        # John 30 Nov: the stream died whenever ANY host/co-host left. It now belongs to the person who started it
+        # (proven by their private ticket): it goes on while that person is here and still a moderator, and stops
+        # when they leave, are removed or lose co-host rights (review 36c87fb: decided on the starter alone).
         starter = st[2] if len(st) > 2 else ""
-        if starter and (starter not in room.peers or room.is_moderator(starter)):
+        if starter and starter in room.peers and room.is_moderator(starter):
             _STREAM_TOKENS[room.code] = (st[0], new, starter)
         else:
-            t = asyncio.get_running_loop().create_task(st[0].close(code=1008, message=b"moderator token retired"))
-            _CLOSE_TASKS.add(t); t.add_done_callback(_CLOSE_TASKS.discard)
+            _stream_close(room.code, b"moderator change")
     room.mod_token = new
     for pid, p in list(room.peers.items()):
         if room.is_moderator(pid):
@@ -2846,9 +2880,14 @@ async def handle_ws_stream(request: web.Request) -> web.WebSocketResponse:
             await send_json(ws, {"type": "stream_error", "message": "Add at least one Stream Key (YouTube Live or Facebook Live) in Settings -> Streaming."})
             return ws
 
-        starter = str(cfg_msg.get("peerId") or "")[:40]
-        if starter not in room.peers or not room.is_moderator(starter):
-            starter = ""  # unknown starter (older page): the stream stops at the next moderator-token change
+        # Who starts the stream is proven by that person's private ticket (review 36c87fb: a claimed peer id was trusted)
+        tk = str(cfg_msg.get("capTicket") or "")[:64]
+        starter = next((pid for pid, p in room.peers.items() if tk and secrets.compare_digest(_b(p.cap_ticket), _b(tk))), "")
+        # the address checks above can take a while: the room, the token and the person's rights are checked again
+        if (ROOMS.get(room.code) is not room or not _mod_token_ok(room, htok) or room.code in _STREAMING_ROOMS
+                or (tk and not (starter and room.is_moderator(starter)))):
+            await send_json(ws, {"type": "stream_error", "message": "Only the meeting host or a co-host can live stream."})
+            return ws
         _STREAMING_ROOMS.add(room.code)
         _STREAM_TOKENS[room.code] = (ws, stream_tok, starter)
         registered = True
@@ -2883,16 +2922,22 @@ async def handle_ws_stream(request: web.Request) -> web.WebSocketResponse:
         stop_reason = "server error: " + _scrub_rtmp(exc)
         await send_json(ws, {"type": "stream_error", "message": _scrub_rtmp(exc)})
     finally:
-        if bridge and stream_t0:
-            rc = bridge.proc.returncode if bridge.proc else None
-            print(f"[meetings] live stream STOP room={room.code if room else '?'} after {int(time.time() - stream_t0)} s, "
-                  f"{bridge.bytes_in // 1024} KB in, ffmpeg rc={rc}, ws close={ws.close_code}, reason: {stop_reason}; "
-                  f"last ffmpeg line: {_scrub_rtmp(bridge.last_err)[:200] or '-'}", flush=True)
         _WS_OPEN[ip] -= 1
         if _WS_OPEN[ip] <= 0:
             _WS_OPEN.pop(ip, None)
+        proc = bridge.proc if bridge else None
         if bridge:
             await bridge.stop()
+        if bridge and stream_t0:
+            try:  # after the cleanup: a logging problem can never leave ffmpeg running or the room 'already streaming'
+                why = _STREAM_WHY.pop(room.code, "") if room else ""
+                if why:
+                    stop_reason = "the server ended it: " + why
+                print(f"[meetings] live stream STOP room={room.code if room else '?'} after {int(time.time() - stream_t0)} s, "
+                      f"{bridge.bytes_in // 1024} KB in, ffmpeg rc={proc.returncode if proc else None}, ws close={ws.close_code}, "
+                      f"reason: {stop_reason}; last ffmpeg line: {_scrub_rtmp(bridge.last_err)[:200] or '-'}", flush=True)
+            except Exception:
+                pass
         if room and registered:
             prev_live = list(room.live_targets)
             _STREAMING_ROOMS.discard(room.code)
@@ -3532,8 +3577,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 if target and target.peer_id != peer_id and target.peer_id != current_room.host_id:
                     stt = _STREAM_TOKENS.get(current_room.code)
                     if stt and len(stt) > 2 and stt[2] == target.peer_id:  # a removed person's live stream stops too
-                        t = asyncio.get_running_loop().create_task(stt[0].close(code=1008, message=b"removed from the meeting"))
-                        _CLOSE_TASKS.add(t); t.add_done_callback(_CLOSE_TASKS.discard)
+                        _stream_close(current_room.code, b"removed from the meeting")
                     gone = target.name.casefold()  # removed: every pass under that name is cancelled (other devices too)
                     for k in [k for k, v in current_room.readmit.items() if k == target.rejoin_token or v[1] == gone]:
                         current_room.readmit.pop(k, None)
@@ -3663,6 +3707,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                         }, exclude=peer_id)
 
             elif mtype == "host_end" and current_room.is_moderator(peer_id):
+                _stream_close(current_room.code, b"meeting ended")  # review 36c87fb: ending the meeting ends the stream
                 ROOMS.pop(current_room.code, None)  # first: nobody can join or be admitted into a room that is ending
                 _retire_mod_tokens(current_room.code, current_room.mod_token, current_room.host_token)  # recordings still upload
                 for p in list(current_room.peers.values()) + list(current_room.waiting.values()):

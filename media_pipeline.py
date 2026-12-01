@@ -352,6 +352,11 @@ class LiveRtmpBridge:
             if not line:
                 break
             txt = line.decode("utf-8", errors="replace").strip()
+            for _n, url in self.targets:  # remove every key/URL BEFORE cutting the line (review 36c87fb)
+                key = url.rsplit("/", 1)[-1]
+                txt = txt.replace(url, "<rtmp>")
+                if len(key) >= 6:
+                    txt = txt.replace(key, "<key>")
             if txt:
                 self.last_err = txt[-240:]
 
