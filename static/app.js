@@ -953,9 +953,9 @@
       const d = await r.json();
       state.schedules = sortSchedules(d.schedules || []);
       renderSchedules();
-      if (state.rsvpPending && state.schedules.some((x) => x.id === state.rsvpPending)) {
-        const sid = state.rsvpPending; state.rsvpPending = "";
-        rsvpAskOpen(sid);
+      if (state.rsvpPending) {
+        const sid = state.rsvpPending; state.rsvpPending = "";  // one try: a link for another site is dropped
+        if (state.schedules.some((x) => x.id === sid && x.nextOcc)) rsvpAskOpen(sid);
       }
     } catch (_) {}
   }
@@ -1074,8 +1074,10 @@
   }
 
   // ---- RSVP (John 1 Dec): Yes / No / Maybe for the next date of each scheduled meeting ----
-  function rsvpLoad(key) { try { return localStorage.getItem(key) || ""; } catch (_) { return ""; } }
-  function rsvpStore(key, v) { try { localStorage.setItem(key, v); } catch (_) {} }
+  const rsvpMem = {};  // review e80b3ba: without localStorage the token still lives for this page
+  const rsvpBusy = new Set();
+  function rsvpLoad(key) { try { return localStorage.getItem(key) || rsvpMem[key] || ""; } catch (_) { return rsvpMem[key] || ""; } }
+  function rsvpStore(key, v) { rsvpMem[key] = v; try { localStorage.setItem(key, v); } catch (_) {} }
   function rsvpMine(s) {  // this device's answer for the meeting's NEXT date
     const v = rsvpLoad(`meetings_rsvp_ans_${s.id}`);
     const [occ, ans] = v.split("|");
@@ -1105,11 +1107,18 @@
       rsvpAskOpen(sid);  // the answer window asks for the name
       return false;
     }
-    const r = await fetch(`/api/schedules/${encodeURIComponent(sid)}/rsvp`, {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, answer: ans, token: rsvpLoad(`meetings_rsvp_tok_${sid}`) }),
-    }).catch(() => null);
-    const d = r ? await r.json().catch(() => ({})) : {};
+    if (rsvpBusy.has(sid)) return false;  // a double tap must not create two answers (review e80b3ba)
+    rsvpBusy.add(sid);
+    let r = null, d = {};
+    try {
+      r = await fetch(`/api/schedules/${encodeURIComponent(sid)}/rsvp`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, answer: ans, token: rsvpLoad(`meetings_rsvp_tok_${sid}`) }),
+      }).catch(() => null);
+      d = r ? await r.json().catch(() => ({})) : {};
+    } finally {
+      rsvpBusy.delete(sid);
+    }
     if (!r || !r.ok || !d.token) {
       toast(es ? "No se pudo guardar tu respuesta. Intenta de nuevo en un momento." : "Your answer could not be saved. Please try again shortly.", 5000);
       return false;
@@ -4603,6 +4612,7 @@
     });
     $("btnInvite").addEventListener("click", invOpen);
     $("btnPanelRsvp").addEventListener("click", () => sendWs({ type: "rsvp_list_get" }));
+    $("btnPanelRsvp").textContent = state.brand === "bh" ? "📋 Asistencia" : "📋 Attendance";
     $("btnInvWa").addEventListener("click", () => invSend("wa"));
     $("btnInvTg").addEventListener("click", () => invSend("tg"));
     $("btnInvEmail").addEventListener("click", () => invSend("email"));

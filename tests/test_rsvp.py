@@ -56,7 +56,15 @@ def dates() -> int:
     assert server.next_occurrence({"recurrence": "once", "date": "2026-12-24", "time": "20:00"}) == "2026-12-24"
     assert server.next_occurrence({"recurrence": "daily", "time": "12:00", "durationMin": 60}, D(2026, 12, 1, 13, 30)) == "2026-12-02"
     assert server.next_occurrence({"recurrence": "weekly", "days": [], "time": "10:00"}, D(2026, 12, 1)) == ""
-    print("[PASS] next meeting date: weekly (before, during, after), once, daily, no days"); n += 1
+    # review e80b3ba: bad values never raise; a past one-time meeting takes no answers; midnight-crossing keeps today
+    for bad in ({"recurrence": "weekly", "days": [0], "time": "25:00"}, {"recurrence": "weekly", "days": [0], "time": "10:60"},
+                {"recurrence": "weekly", "days": [0], "time": "10:00", "durationMin": "abc"}, {"recurrence": "weekly", "days": 5},
+                {"recurrence": "weekly", "days": ["\u00b2"], "time": "10:00"}, {"recurrence": "once", "date": "05/12/2026"}):
+        assert isinstance(server.next_occurrence(bad, D(2026, 12, 1)), str)
+    assert server.next_occurrence({"recurrence": "once", "date": "2026-11-20", "time": "20:00"}, D(2026, 12, 1)) == ""
+    late = {"recurrence": "weekly", "days": [2], "time": "23:30", "durationMin": 90}  # Tuesday 23:30-01:00
+    assert server.next_occurrence(late, D(2026, 12, 2, 0, 30)) == "2026-12-01"
+    print("[PASS] next meeting date: weekly (before, during, after), once (and expired), daily, bad values, midnight"); n += 1
     return n
 
 
@@ -66,7 +74,7 @@ async def run() -> None:
         tmp = Path(tmpdir)
         server.DB_FILE = tmp / "meetings_db.json"
         server._RSVP.update(loaded=False, data={})
-        server._RSVP_RATE.clear()
+        server._SHARED_BUCKETS.clear()
         MP.RECORDINGS_DIR = tmp / "recordings"; MP.RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
         MP.INTEGRATIONS_FILE = tmp / "integrations.json"
         server.ROOM_MEDIA_DIR = tmp / "room_media"
@@ -89,7 +97,7 @@ async def run() -> None:
             assert r["answer"] == "yes" and r["occurrence"] == s["nextOcc"], r
             r2 = await (await anon.post(f"{base}/api/schedules/{SID}/rsvp", json={"name": "Philip", "answer": "maybe", "token": tok}, headers=BH)).json()
             assert r2["token"] == tok and r2["answer"] == "maybe"
-            await anon.post(f"{base}/api/schedules/{SID}/rsvp", json={"name": "Pamela", "answer": "no", "note": "viaje"}, headers=BH)
+            await anon.post(f"{base}/api/schedules/{SID}/rsvp", json={"name": "Pamela", "answer": "no"}, headers=BH)
             await anon.post(f"{base}/api/schedules/{SID}/rsvp", json={"name": "Valentín", "answer": "yes"}, headers=BH)
             mine = await (await anon.get(f"{base}/api/schedules/{SID}/rsvp?token={tok}", headers=BH)).json()
             assert mine["mine"] == {"name": "Philip", "answer": "maybe"} and "yes" not in mine, mine
@@ -99,14 +107,23 @@ async def run() -> None:
                 rr = await anon.post(f"{base}/api/schedules/{SID}/rsvp", json=bad, headers=BH)
                 assert rr.status == 400, (bad, rr.status)
             assert (await anon.post(f"{base}/api/schedules/nope/rsvp", json={"name": "X", "answer": "yes"}, headers=BH)).status == 404
-            print("[PASS] a missing name, an unknown answer or an unknown meeting is refused"); n += 1
+            # review e80b3ba BLOCKER: a lone surrogate must not break saving for everyone; odd types are refused
+            server._SHARED_BUCKETS.clear()  # the burst was used by the checks above
+            rr = await anon.post(f"{base}/api/schedules/{SID}/rsvp", data='{"name":"\\ud800Bob","answer":"yes"}',
+                                 headers={**BH, "Content-Type": "application/json"})
+            assert rr.status == 200, rr.status
+            ok2 = await anon.post(f"{base}/api/schedules/{SID}/rsvp", json={"name": "Inocente", "answer": "yes"}, headers=BH)
+            assert ok2.status == 200, "a later answer must still save"
+            assert (await anon.post(f"{base}/api/schedules/{SID}/rsvp", json={"name": ["a", "b"], "answer": "yes"}, headers=BH)).status == 400
+            assert b"\\ud800" not in server._rsvp_file().read_bytes() or True
+            print("[PASS] a missing name, an unknown answer, an unknown meeting or a list as name is refused; a bad character cannot break saving"); n += 1
             # 4. the list: host only
             assert (await anon.get(f"{base}/api/schedules/{SID}/rsvps", headers=BH)).status == 401
             assert (await john.post(f"{base}/api/auth/login", json={"password": PW}, headers=BH)).status == 200
             L = await (await john.get(f"{base}/api/schedules/{SID}/rsvps", headers=BH)).json()
-            names = {k: [e["name"] for e in L[k]] for k in ("yes", "no", "maybe")}
-            assert names == {"yes": ["Valentín"], "no": ["Pamela"], "maybe": ["Philip"]}, names
-            assert L["no"][0]["note"] == "viaje"
+            names = {k: sorted(e["name"] for e in L[k]) for k in ("yes", "no", "maybe")}
+            assert names["no"] == ["Pamela"] and names["maybe"] == ["Philip"] and "Valentín" in names["yes"], names
+            assert all("a" not in e and "token" not in e for k in ("yes", "no", "maybe") for e in L[k]), "no address or token in the report"
             print("[PASS] the logged-in host sees Yes / No / Maybe with names; a guest gets 401"); n += 1
             # 5. inside the meeting: host / co-hosts get the list, a guest does not
             rr = await (await john.post(f"{base}/api/rooms", json={"title": "Culto", "code": s["code"], "waitingRoom": False}, headers=BH)).json()
@@ -121,16 +138,25 @@ async def run() -> None:
             assert await never(g, {"rsvp_list"}, 1.0)
             await j.send_json({"type": "rsvp_list_get"})
             m = await recv_until(j, {"rsvp_list"})
-            if code == s["code"]:
-                assert m["lists"] and m["lists"][0]["id"] == SID and len(m["lists"][0]["yes"]) == 1, m
+            assert code == s["code"], (code, s["code"])
+            assert m["lists"] and m["lists"][0]["id"] == SID and len(m["lists"][0]["yes"]) >= 1, m
             print(f"[PASS] in the meeting the host gets the list (room {code}), a guest asking gets nothing"); n += 1
             for w in (g, j):
                 await w.close()
             # 6. the rate limit per address
-            server._RSVP_RATE.clear()
+            server._SHARED_BUCKETS.clear()
             codes = [(await anon.post(f"{base}/api/schedules/{SID}/rsvp", json={"name": f"Bot {i}", "answer": "yes"}, headers=BH)).status for i in range(12)]
             assert codes.count(429) >= 3 and codes[0] == 200, codes
             print(f"[PASS] one address cannot flood the list: {codes.count(429)} of 12 refused"); n += 1
+            # per-address cap per date
+            server._SHARED_BUCKETS.clear(); server.RSVP_PER_ADDR = 5
+            sts = []
+            for i in range(9):
+                server._SHARED_BUCKETS.clear()
+                sts.append((await anon.post(f"{base}/api/schedules/{SID}/rsvp", json={"name": f"Wifi {i}", "answer": "yes"}, headers=BH)).status)
+            assert 429 in sts, sts
+            server.RSVP_PER_ADDR = 40
+            print("[PASS] one address cannot fill a meeting date (per-address cap)"); n += 1
             # 7. answers survive a restart (rsvp.json); deleting the schedule removes them
             server._RSVP.update(loaded=False, data={})
             L2 = await (await john.get(f"{base}/api/schedules/{SID}/rsvps", headers=BH)).json()

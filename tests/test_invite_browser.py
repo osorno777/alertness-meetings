@@ -44,7 +44,7 @@ def main() -> None:
                 g.wait_for_selector("#callView:not(.hidden)", timeout=20000)
                 g.wait_for_timeout(2500)  # past the first-time subtitle question
                 g.evaluate("() => document.querySelectorAll('.popover').forEach((p) => p.classList.add('hidden'))")
-                assert g.evaluate("() => !(window.__isMod)") is not None
+                assert not g.locator("#btnPanelMuteAll").is_visible(), "this check runs as a plain guest, not a host"
                 btn = g.locator("#btnInvite")
                 assert btn.is_visible(), "a plain guest must see the Invitar button"
                 assert "Invitar" in btn.inner_text(), btn.inner_text()

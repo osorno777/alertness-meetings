@@ -15,6 +15,7 @@ import base64
 import html as _html
 import datetime
 import hashlib
+import unicodedata
 import hmac
 import ipaddress
 import json
@@ -1790,8 +1791,19 @@ RSVP_MAX_PER_OCC = 400        # answers kept for one meeting date
 RSVP_KEEP_DAYS = 120          # older meeting dates are dropped
 RSVP_PER_SEC = 1.0 / 6.0      # answers per address: one every 6 s on average ...
 RSVP_BURST = 8.0              # ... after a burst of 8
+RSVP_PER_ADDR = 40            # answers one address may add for one meeting date (a church Wi-Fi shares one address)
+RSVP_MAX_TOTAL = 6000         # all dates of all meetings together
 _RSVP: dict[str, Any] = {"loaded": False, "data": {}}
 _RSVP_RATE: dict[str, Any] = {}
+
+
+def _clean_text(v: Any, n: int) -> str:
+    """Plain printable text: no lone surrogates (review e80b3ba BLOCKER), no control/format characters."""
+    if not isinstance(v, str):
+        return ""
+    v = v.encode("utf-8", "replace").decode("utf-8", "replace")
+    v = "".join(c for c in v if unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co", "Cn"))
+    return re.sub(r"\s+", " ", v).strip()[:n]
 
 
 def _rsvp_file() -> Path:
@@ -1802,9 +1814,13 @@ def _rsvp_load() -> dict[str, Any]:
     if not _RSVP["loaded"]:
         f = _rsvp_file()
         try:
-            d = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+            raw = f.read_text(encoding="utf-8") if f.exists() else "{}"
+        except OSError:
+            raise  # e.g. a lock: never treat a good file as corrupt (review e80b3ba); the caller answers 500
+        try:
+            d = json.loads(raw)
             _RSVP["data"] = {k: v for k, v in d.items() if isinstance(v, dict)} if isinstance(d, dict) else {}
-        except Exception:
+        except ValueError:
             _RSVP["data"] = {}
             try:
                 f.replace(f.with_name(f"rsvp.corrupt-{int(time.time())}.json"))
@@ -1821,33 +1837,47 @@ def _rsvp_save() -> None:
         data.pop(k, None)
     f = _rsvp_file()
     tmp = f.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    tmp.write_text(json.dumps(data, ensure_ascii=True, separators=(",", ":")) + "\n", encoding="utf-8")
     tmp.replace(f)
 
 
 def next_occurrence(s: dict[str, Any], now: datetime.datetime | None = None) -> str:
-    """The date (YYYY-MM-DD, server local time = Chile) of this schedule's next meeting, counting today's until it
-    has ended. '' if it cannot be worked out."""
-    now = now or datetime.datetime.now()
+    """The date (YYYY-MM-DD, server local time = Chile) of this schedule's next meeting, counting a meeting until it
+    has ended. '' if it cannot be worked out (never raises: the public schedule list depends on it)."""
     try:
-        hh, mm = [int(x) for x in str(s.get("time") or "11:00").split(":")[:2]]
-    except ValueError:
-        hh, mm = 11, 0
-    dur = datetime.timedelta(minutes=int(s.get("durationMin") or 60))
+        return _next_occurrence(s, now or datetime.datetime.now())
+    except Exception:
+        return ""
+
+
+def _next_occurrence(s: dict[str, Any], now: datetime.datetime) -> str:
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", str(s.get("time") or "11:00").strip()[:5])
+    if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+        return ""
+    hh, mm = int(m.group(1)), int(m.group(2))
+    try:
+        dur = datetime.timedelta(minutes=max(1, min(1440, int(s.get("durationMin") or 60))))
+    except (TypeError, ValueError):
+        dur = datetime.timedelta(minutes=60)
     rec = s.get("recurrence")
-    if rec == "once":
-        return str(s.get("date") or "")[:10]
 
     def ends(d: datetime.date) -> datetime.datetime:
         return datetime.datetime(d.year, d.month, d.day, hh, mm) + dur
+    if rec == "once":
+        d = datetime.date.fromisoformat(str(s.get("date") or "")[:10])
+        return d.isoformat() if now < ends(d) else ""  # a past one-time meeting takes no more answers
     if rec == "daily":
-        d = now.date()
-        return (d if now < ends(d) else d + datetime.timedelta(days=1)).isoformat()
-    if rec == "weekly":
-        days = {int(x) for x in (s.get("days") or []) if str(x).isdigit()}
-        for k in range(0, 8):
+        for k in (-1, 0, 1):  # -1: a meeting that crossed midnight is still running
             d = now.date() + datetime.timedelta(days=k)
-            if (d.weekday() + 1) % 7 in days and now < ends(d):
+            if now < ends(d) and (k >= 0 or now >= ends(d) - dur):
+                return d.isoformat()
+        return ""
+    if rec == "weekly":
+        raw = s.get("days") or []
+        days = {int(x) for x in (raw if isinstance(raw, list) else []) if isinstance(x, int) or (isinstance(x, str) and x.isascii() and x.isdigit())}
+        for k in range(-1, 8):
+            d = now.date() + datetime.timedelta(days=k)
+            if (d.weekday() + 1) % 7 in days and now < ends(d) and (k >= 0 or now >= ends(d) - dur):
                 return d.isoformat()
         return ""
     if rec == "monthly":
@@ -1878,7 +1908,7 @@ def rsvp_report(s: dict[str, Any], occ: str) -> dict[str, Any]:
                            "yes": [], "no": [], "maybe": []}
     for e in sorted(entries.values(), key=lambda e: str(e.get("name", "")).casefold()):
         if isinstance(e, dict) and e.get("answer") in RSVP_ANSWERS:
-            out[e["answer"]].append({"name": e.get("name", ""), "note": e.get("note", ""), "at": e.get("at", 0)})
+            out[e["answer"]].append({"name": e.get("name", ""), "at": e.get("at", 0)})
     return out
 
 
@@ -1896,26 +1926,21 @@ async def handle_rsvp_get(request: web.Request) -> web.Response:
 
 async def handle_rsvp_post(request: web.Request) -> web.Response:
     """Public: answer Yes / No / Maybe for the meeting's next date (or change one's answer with the token)."""
+    ip = _client_ip(request)
+    if not _shared_bucket(("rsvp", ip), RSVP_PER_SEC, RSVP_BURST).take():  # before any DB read (review e80b3ba)
+        return web.json_response({"error": "rate_limited"}, status=429)
     s = _find_schedule(request.match_info.get("sid", ""))
     if not s:
         raise web.HTTPNotFound()
-    ip = _client_ip(request)
-    b = _RSVP_RATE.get(ip)
-    if b is None:
-        if len(_RSVP_RATE) > 5000:
-            _RSVP_RATE.clear()
-        b = _RSVP_RATE[ip] = _Bucket(RSVP_PER_SEC, RSVP_BURST)
-    if not b.take():
-        return web.json_response({"error": "rate_limited"}, status=429)
     try:
         data = await request.json()
     except Exception:
         return web.json_response({"error": "bad_request"}, status=400)
     if not isinstance(data, dict):
         return web.json_response({"error": "bad_request"}, status=400)
-    answer = str(data.get("answer") or "").lower()
-    name = re.sub(r"\s+", " ", str(data.get("name") or "")).strip()[:60]
-    note = re.sub(r"\s+", " ", str(data.get("note") or "")).strip()[:120]
+    answer = data.get("answer") if isinstance(data.get("answer"), str) else ""
+    answer = answer.lower()
+    name = _clean_text(data.get("name"), 60)
     if answer not in RSVP_ANSWERS or not name:
         return web.json_response({"error": "name_and_answer_needed"}, status=400)
     occ = next_occurrence(s)
@@ -1924,13 +1949,25 @@ async def handle_rsvp_post(request: web.Request) -> web.Response:
     data_all = _rsvp_load()
     key = f"{s['id']}|{occ}"
     entries = data_all.setdefault(key, {})
-    tok = str(data.get("token") or "")[:40]
+    tok = data.get("token") if isinstance(data.get("token"), str) else ""
+    tok = tok[:40]
+    addr = hashlib.sha256(("rsvp|" + ip).encode()).hexdigest()[:12]  # the address itself is never stored
     if not (tok and tok in entries):
-        if len(entries) >= RSVP_MAX_PER_OCC:
+        if len(entries) >= RSVP_MAX_PER_OCC or sum(len(v) for v in data_all.values()) >= RSVP_MAX_TOTAL:
             return web.json_response({"error": "full"}, status=429)
+        if sum(1 for e in entries.values() if isinstance(e, dict) and e.get("a") == addr) >= RSVP_PER_ADDR:
+            return web.json_response({"error": "too_many_from_address"}, status=429)
         tok = secrets.token_urlsafe(12)
-    entries[tok] = {"name": name, "answer": answer, "note": note, "at": int(time.time())}
-    _rsvp_save()
+    before = entries.get(tok)
+    entries[tok] = {"name": name, "answer": answer, "at": int(time.time()), "a": addr}
+    try:
+        _rsvp_save()
+    except Exception:
+        if before is None:  # a failed save never leaves a half-made answer behind
+            entries.pop(tok, None)
+        else:
+            entries[tok] = before
+        return web.json_response({"error": "save_failed"}, status=500)
     return web.json_response({"token": tok, "answer": answer, "occurrence": occ})
 
 
@@ -2735,7 +2772,7 @@ async def handle_save_schedule(request: web.Request) -> web.Response:
         "recurrence": str(data.get("recurrence") or "once") if str(data.get("recurrence") or "once") in ("once", "daily", "weekly", "monthly") else "once",
         "days": sorted(set(days)),
         "date": str(data.get("date") or "").strip()[:16],
-        "time": str(data.get("time") or "11:00").strip()[:8],
+        "time": (lambda t: t if re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", t) else "11:00")(str(data.get("time") or "11:00").strip()[:5]),
         "durationMin": max(15, min(480, int(data.get("durationMin") or 60))),
         "waitingRoom": bool(data.get("waitingRoom", False)),
         "passcode": str(data.get("passcode") or "").strip()[:32],
