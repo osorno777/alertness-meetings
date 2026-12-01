@@ -783,6 +783,7 @@
       return;
     }
     state.vbgMode = presetId;
+    try { localStorage.setItem("meetings_vbg", presetId); } catch (_) {}  // John 30 Nov: remember each person's background
     renderVbgChoices();
     await rebuildLocalOutgoingStream();
     updatePreviewUI();
@@ -4304,6 +4305,11 @@
     const initBrand = BRANDS[qb === "aai" ? "alertness" : qb] ? (qb === "aai" ? "alertness" : qb) : state.siteBrand;
     const initRoom = params.get("room") || "";
     const savedName = (() => { try { return localStorage.getItem("meetings_name"); } catch (_) { return ""; } })();
+    try {  // the background this person chose last time on this device (John 30 Nov)
+      const vb = localStorage.getItem("meetings_vbg") || "";
+      const eng = window.VirtualBgEngine;
+      if (eng && eng.PRESETS.some((p) => p.id === vb) && (vb !== "custom" || eng.hasCustom())) state.vbgMode = vb;
+    } catch (_) {}
     if (savedName) $("inpName").value = savedName;
     if (initRoom) {
       $("inpRoomCode").value = initRoom;

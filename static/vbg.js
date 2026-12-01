@@ -14,7 +14,7 @@ window.VirtualBgEngine = (() => {
   ];
 
   let mode = "none";
-  let customDataUrl = localStorage.getItem("meetings_vbg_custom") || "";
+  let customDataUrl = (() => { try { return localStorage.getItem("meetings_vbg_custom") || ""; } catch (_) { return ""; } })();
   let srcVideo = null;
   let canvas = null;
   let ctx = null;
