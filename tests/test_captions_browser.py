@@ -102,9 +102,11 @@ def main() -> None:
                 pg.fill("#inpName", "Pastor Prueba")
                 pg.click("#btnCreateStart")
                 pg.wait_for_selector("#callView:not(.hidden)", timeout=15000)
-                pg.wait_for_timeout(1200)
+                pg.wait_for_timeout(2500)  # past the first-time subtitle question (opens 1.5 s after joining): no click race
                 assert pg.locator("#btnCaptions").is_visible()
-                pg.click("#btnCaptions")
+                # the menu opens by itself 1.5 s after joining the first time (capAskOnce): open it only if it is not open yet
+                if pg.locator("#popCaptions").is_hidden():
+                    pg.click("#btnCaptions")
                 pg.select_option("#selCapRead", "bn")
                 pg.wait_for_timeout(500)
                 pg.click("#btnCaptions")  # close the menu
@@ -117,6 +119,10 @@ def main() -> None:
                     print("DIAG server log:", proc.stdout.read1(20000).decode('utf-8', 'replace')[-3000:] if proc.stdout else "")
                     raise
                 line = pg.inner_text("#captionBar .caption-line")
+                cc = pg.inner_text(".video-tile.local .tile-cc")  # John 1 Dec: the host sees subtitle status on the tile
+                assert "lee BN" in cc and "habla" in cc, cc
+                assert pg.evaluate("() => !document.querySelector('.video-tile.local .tile-cc .cc-speak').classList.contains('cc-idle')"), "mic should show as transcribed"
+                print(f"[PASS] host tile shows the subtitle status: {cc!r}")
                 assert "স্বাগতম" in line and "Pastor Prueba" in line, line
                 assert any(("whisper" in c or "nova" in c) for c in CALLS) and any("llama" in c for c in CALLS), CALLS
                 print(f"[PASS] phone: fake mic -> phrase posted -> Whisper + translator -> Bengali caption shown ({line!r})")

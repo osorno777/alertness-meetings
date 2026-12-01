@@ -882,6 +882,28 @@ def captions_state(room: "Room") -> dict[str, Any]:
             "limit": time.time() < _CF_OUT["until"]}
 
 
+def cap_status_of(room: "Room") -> dict[str, Any]:
+    """Every participant's subtitle settings, for the hosts' view (John 1 Dec)."""
+    return {pid: {"read": p.cap_read, "speak": p.cap_speak, "also": list(p.cap_also), "capturing": p.cap_capturing}
+            for pid, p in room.peers.items()}
+
+
+async def send_cap_status(room: "Room", only: Any = None) -> None:
+    """Send the subtitle view to the hosts and co-hosts only (or to one moderator's socket)."""
+    msg = {"type": "cap_status", "peers": cap_status_of(room)}
+    socks = [only] if only is not None else [p.ws for pid, p in list(room.peers.items()) if room.is_moderator(pid)]
+    await asyncio.gather(*[send_json(w, msg) for w in socks], return_exceptions=True)
+
+
+async def send_cap_live(room: "Room", peer: "Peer", status: str) -> None:
+    """One transcribed (or failed) phrase: the hosts' lights. Readers = the people who were sent this subtitle."""
+    readers = [pid for pid, p in room.peers.items() if p.cap_read] if status == "ok" else []
+    msg = {"type": "cap_live", "peerId": peer.peer_id, "status": status, "readers": readers,
+           "missing": list(peer.cap_missing) if status == "ok" else []}
+    socks = [p.ws for pid, p in list(room.peers.items()) if room.is_moderator(pid)]
+    await asyncio.gather(*[send_json(w, msg) for w in socks], return_exceptions=True)
+
+
 async def _ai_run(model: str, payload: dict[str, Any], timeout: float) -> dict[str, Any] | None:
     """One Workers AI call; None on any failure (the token is never logged)."""
     url = f"{AI_API_BASE}/accounts/{AI_ACCOUNT_ID}/ai/run/{model}"
@@ -958,6 +980,8 @@ async def caption_phrase(room: "Room", peer: "Peer", raw: bytes) -> str:
     """Transcribe one phrase, translate it into every language someone in the room reads, send it to the readers.
     Returns a short status for the HTTP answer."""
     t0 = time.time()
+    if peer is not None:
+        peer.cap_missing = ()
     _cap_day_load()
     if time.time() < _CF_OUT["until"]:
         return "daily_cap"  # Cloudflare's free allocation is used up until 00:00 UTC: never call it again today
@@ -1062,6 +1086,7 @@ async def caption_phrase(room: "Room", peer: "Peer", raw: bytes) -> str:
             if extra > 0:
                 _cap_charge(room.code, extra, force=True)
         mt_ms = int((time.time() - t_mt) * 1000) if tr else 0
+        peer.cap_missing = tuple(t for t in targets if t not in tr)
     msg = {"type": "caption", "peerId": peer.peer_id, "name": peer.name, "lang": src, "text": text, "tr": tr,
            "at": int(time.time() * 1000), "ms": int((time.time() - t0) * 1000), "sttMs": stt_ms, "mtMs": mt_ms}
     await asyncio.gather(*[send_json(p.ws, msg) for p in list(room.peers.values()) if p.cap_read], return_exceptions=True)
@@ -1438,6 +1463,11 @@ async def handle_caption_audio(request: web.Request) -> web.Response:
     _CAP_WAITING["n"] += 1
     try:
         status = await caption_phrase(room, peer, raw)
+        if status not in ("too_short", "left") and ROOMS.get(room.code) is room:
+            try:
+                await send_cap_live(room, peer, status)
+            except Exception:
+                pass
         if _CF_OUT.pop("announce", False):  # the limit was just found: every room with subtitles hears it once
             for r in list(ROOMS.values()):
                 if any(p.cap_read for p in r.peers.values()):
@@ -1636,6 +1666,8 @@ class Peer:
     cap_bucket: Any = None
     cap_audio: Any = None
     rejoin_token: str = ""       # re-entry pass for this meeting (John 30 Nov: admitted people skip the waiting room)
+    cap_capturing: bool = False  # this person's page is transcribing their microphone right now (John 1 Dec host view)
+    cap_missing: tuple = ()      # reader languages the last phrase could not be translated into
 
     def public_info(self, room: Room) -> dict[str, Any]:
         return {
@@ -3226,6 +3258,18 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                         await broadcast(current_room, {"type": "captions_state", "captions": after})
                     else:
                         await send_json(ws, {"type": "captions_state", "captions": after})
+                    await send_cap_status(current_room)
+
+            elif mtype == "cap_capturing":
+                peer = current_room.peers.get(peer_id)
+                on = data.get("on") is True
+                if peer and peer.cap_capturing != on:
+                    peer.cap_capturing = on
+                    await send_cap_status(current_room)
+
+            elif mtype == "cap_status_get":
+                if current_room.is_moderator(peer_id):
+                    await send_cap_status(current_room, only=ws)
 
             elif mtype == "rename":
                 target_id = str(data.get("peerId") or peer_id)

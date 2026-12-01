@@ -293,6 +293,10 @@
     capSpeak: "",          // native language ("" = detect)
     capAlso: [],           // other languages I may speak (John 30 Nov)
     capLines: [],
+    capStat: new Map(),    // hosts only: every participant's subtitle settings (John 1 Dec)
+    capLive: new Map(),    // hosts only: last transcribed phrase per speaker {at, status, missing}
+    capHeard: new Map(),   // hosts only: when each reader last received a subtitle
+    capCapSent: null, capStatAsked: false, ccTimer: null,
     integrationsCache: null,
     // Composite canvas loop (shared by recording & live stream)
     compCanvas: null,
@@ -1426,6 +1430,7 @@
         state.presenterToken = msg.presenterToken || null;
         state.modToken = msg.modToken || null;
         state.capTicket = msg.capTicket || null;
+        state.capCapSent = null; state.capStatAsked = false; state.capStat = new Map(); state.capLive = new Map(); state.capHeard = new Map();
         if (msg.captions) state.captions = msg.captions;
         state.slides = Array.isArray(msg.slides) ? msg.slides : [];
         state.activeSlide = msg.activeSlide || null;
@@ -1730,6 +1735,22 @@
         capShow(msg);
         break;
 
+      case "cap_status": {  // hosts only (John 1 Dec): every participant's subtitle settings
+        state.capStat = new Map(Object.entries(msg.peers || {}));
+        ccRefreshAll();
+        break;
+      }
+
+      case "cap_live": {  // hosts only: a phrase was transcribed (or failed); who received it
+        const now = Date.now();
+        state.capLive.set(msg.peerId, { at: now, status: String(msg.status || ""), missing: Array.isArray(msg.missing) ? msg.missing : [] });
+        (Array.isArray(msg.readers) ? msg.readers : []).forEach((r) => state.capHeard.set(r, now));
+        ccRefreshAll();
+        clearTimeout(state.ccTimer);
+        state.ccTimer = setTimeout(ccRefreshAll, CC_LIVE_MS + 100);
+        break;
+      }
+
       case "kicked":
         toast(state.brand === "bh" ? "Fuiste retirado de la reunión." : "You were removed from the meeting.");
         teardownCall(false);
@@ -1940,7 +1961,8 @@
           <button class="tile-btn" data-act="pin" title="Spotlight">📌</button>
           <button class="tile-btn" data-act="rename" title="Rename">✏️</button>
         </div>
-        <div class="tile-label"></div>`;
+        <div class="tile-label"></div>
+        <div class="tile-cc"></div>`;
       tile.addEventListener("dblclick", () => toggleSpotlight(peer.peerId));
       tile.querySelector('[data-act="pin"]').addEventListener("click", (e) => { e.stopPropagation(); toggleSpotlight(peer.peerId); });
       tile.querySelector('[data-act="rename"]').addEventListener("click", (e) => {
@@ -1977,6 +1999,8 @@
       peer.isHost ? `★` : (peer.isCoHost ? `☆` : ""),
     ].filter(Boolean).join(" ");
     tile.querySelector(".tile-label").innerHTML = badges;
+    const cc = tile.querySelector(".tile-cc");
+    if (cc) cc.innerHTML = ccBadgeHtml(peer.peerId);
   }
 
   function removeVideoTile(peerId) {
@@ -2127,6 +2151,7 @@
           ${p.isCoHost ? `<span class="status-pill cohost">☆ ${tr("cohost")}</span>` : ""}
           ${p.muted ? "🔇" : "🎙️"} ${p.videoOff ? "🚫" : "📷"} ${p.handRaised ? "✋" : ""} ${p.sharing ? "🖥️" : ""}
           ${mod && p.wantsPresent ? `<span class="badge-warn" title="${escapeHtml(tr("wants_present_badge"))}">🎞️❓ ${escapeHtml(tr("wants_present_badge"))}</span>` : ""}
+          ${mod ? `<div class="cc-row" data-cc-peer="${escapeHtml(p.peerId)}">${ccBadgeHtml(p.peerId)}</div>` : ""}
         </div>
         <div class="person-actions">
           ${!isMe ? `<button class="btn btn-ghost btn-xs" data-p-dm="${escapeHtml(p.peerId)}" title="${es ? "Mensaje privado" : "Direct Message"}">💬</button>` : ""}
@@ -3188,6 +3213,46 @@
     const t = capMicTrack();
     if (cap.timer && (!want || !t || t.id !== cap.srcId)) capStop();  // off, muted, or the microphone changed
     if (want && !cap.timer) capStart();
+    if (!state.room) return;
+    const on = Boolean(cap.timer);  // tell the hosts whether this microphone is being transcribed (John 1 Dec)
+    if (on !== state.capCapSent) { state.capCapSent = on; sendWs({ type: "cap_capturing", on }); }
+    if (isModerator() && !state.capStatAsked) { state.capStatAsked = true; sendWs({ type: "cap_status_get" }); }
+    if (!isModerator()) state.capStatAsked = false;
+  }
+
+  // ---- Hosts' subtitle view (John 1 Dec): on each tile and in the Participants panel, hosts/co-hosts only ----
+  const CC_LIVE_MS = 4000;
+  function ccBadgeHtml(pid) {
+    if (!isModerator()) return "";
+    const es = state.brand === "bh";
+    const st = state.capStat.get(pid);
+    if (!st) return "";
+    const now = Date.now();
+    const live = state.capLive.get(pid);
+    const fresh = live && now - live.at < CC_LIVE_MS;
+    const spokeOk = fresh && live.status === "ok";
+    const spokeBad = fresh && !["ok", "silence"].includes(live.status);
+    const heard = now - (state.capHeard.get(pid) || 0) < CC_LIVE_MS;
+    const up = (c) => escapeHtml(String(c || "").toUpperCase());
+    const speak = st.speak ? [st.speak, ...(st.also || [])].map(up).join("/") : (es ? "auto" : "auto");
+    const sp = `<span class="cc-part cc-speak${st.capturing ? "" : " cc-idle"}${spokeOk ? " cc-live" : ""}${spokeBad ? " cc-err" : ""}"`
+      + ` title="${escapeHtml(st.capturing ? (es ? "Su micrófono se está transcribiendo" : "Their microphone is being transcribed")
+        : (es ? "Su micrófono NO se transcribe (silenciado, sin micrófono o nadie lee subtítulos)" : "Their microphone is NOT transcribed (muted, no microphone, or nobody reads subtitles)"))}`
+      + `${spokeBad ? " — " + escapeHtml(live.status) : ""}">🎙 ${es ? "habla" : "speaks"} ${speak}</span>`;
+    const rd = st.read
+      ? `<span class="cc-part cc-read${heard ? " cc-live" : ""}" title="${escapeHtml(es ? "Lee subtítulos en este idioma" : "Reads subtitles in this language")}">👂 ${es ? "lee" : "reads"} ${up(st.read)}</span>`
+      : `<span class="cc-part cc-idle" title="${escapeHtml(es ? "Subtítulos apagados" : "Subtitles off")}">👂 ${es ? "sin subtítulos" : "subtitles off"}</span>`;
+    const miss = fresh && live.missing && live.missing.length
+      ? `<span class="cc-part cc-err" title="${escapeHtml(es ? "No se pudo traducir la última frase a" : "The last phrase could not be translated into")} ${live.missing.map(up).join(", ")}">⚠ ${live.missing.map(up).join(" ")}</span>` : "";
+    return `<span class="cc-badge">CC ${sp}${rd}${miss}</span>`;
+  }
+  function ccRefreshAll() {
+    document.querySelectorAll(".video-tile[data-peer]").forEach((tile) => {
+      let el = tile.querySelector(".tile-cc");
+      if (!el) { el = document.createElement("div"); el.className = "tile-cc"; tile.appendChild(el); }
+      el.innerHTML = ccBadgeHtml(tile.dataset.peer);
+    });
+    document.querySelectorAll("#peopleList [data-cc-peer]").forEach((el) => { el.innerHTML = ccBadgeHtml(el.dataset.ccPeer); });
   }
   setInterval(capSync, 1000);
 
