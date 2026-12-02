@@ -235,6 +235,18 @@ def _b(s: str) -> bytes:
     return s.encode("utf-8", "surrogatepass")
 
 
+def _norm_pw(s: str) -> str:
+    """Typed entry passwords / passcodes as phones send them (John 2 Dec 2026: a Bengali keyboard types 2027 as ২০২৭):
+    every Unicode decimal digit -> ASCII, NFKC (full-width forms), no spaces or invisible marks, case ignored."""
+    out = []
+    for ch in unicodedata.normalize("NFKC", str(s or "")):
+        if ch.isspace() or unicodedata.category(ch) in ("Cf", "Cc"):
+            continue
+        d = unicodedata.decimal(ch, None)
+        out.append(str(d) if d is not None else ch)
+    return "".join(out).casefold()
+
+
 _SHARED_BUCKETS: dict[tuple, "_Bucket"] = {}
 
 
@@ -3456,11 +3468,11 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                             wait = int(GUEST_PW_WINDOW_SEC - (now - _LOGIN_FAILS[gkey][0])) + 1
                             await send_json(ws, {"type": "error", "code": "site_password_wait", "retryAfter": max(1, wait)})
                             continue
-                        given = str(data.get("sitePassword") or "").strip()
+                        given = _norm_pw(data.get("sitePassword") or "")
                         if not given:
                             await send_json(ws, {"type": "error", "code": "site_password_required", "brand": room.brand})
                             continue
-                        if not secrets.compare_digest(_b(given.casefold()), _b(gpw.casefold())):  # phones capitalise
+                        if not secrets.compare_digest(_b(given), _b(_norm_pw(gpw))):  # phones capitalise; ২০২৭ = 2027
                             _LOGIN_FAILS[gkey].append(now)
                             await send_json(ws, {"type": "error", "code": "bad_site_password", "brand": room.brand})
                             continue
@@ -3472,7 +3484,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                         if len(_LOGIN_FAILS[fkey]) >= 20:  # per address+room; shared NAT gets headroom
                             await send_json(ws, {"type": "error", "code": "too_many_attempts"})
                             continue
-                        if not secrets.compare_digest(_b(passcode), _b(room.passcode)):
+                        if not secrets.compare_digest(_b(_norm_pw(passcode)), _b(_norm_pw(room.passcode))):
                             _LOGIN_FAILS[fkey].append(now)
                             await send_json(ws, {"type": "error", "code": "bad_passcode"})
                             continue
