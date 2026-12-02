@@ -44,6 +44,7 @@ jobs:
           python tests/test_route_a.py
           python tests/test_rsvp.py
           python tests/test_reconnect_server.py
+          python tests/test_v214.py
       - name: Headless page load (0 errors, every app.js element id present)
         run: |
           pip install playwright

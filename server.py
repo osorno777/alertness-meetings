@@ -1679,6 +1679,7 @@ def clean_code(raw: str) -> str:
 
 
 _STREAM_ADDR = re.compile(r"rtmps?:|live-api|facebook\.com|youtube\.com|youtu\.be|ivoox", re.I)
+_STREAM_CODE = re.compile(r"^rtmps?|live-?api|facebook|youtube|ivoox")  # the same, after clean_code (no ':' '/' '.')
 
 
 def room_code_for(brand: str, raw) -> str:
@@ -1687,6 +1688,8 @@ def room_code_for(brand: str, raw) -> str:
     the empty-box rules pick the site's main room. '' = empty box."""
     raw = str(raw or "")
     code = "" if _STREAM_ADDR.search(raw) else clean_code(raw)
+    if _STREAM_CODE.search(code):
+        code = ""
     if code in FIXED_ROOMS:
         return code  # a site's main room or BH Room 2/3, chosen on purpose (John switches AAI | AB | BH)
     return MAIN_ROOMS["bh"] if brand == "bh" else code
@@ -3504,7 +3507,8 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                         if len(_LOGIN_FAILS[fkey]) >= 20:  # per address+room; shared NAT gets headroom
                             await send_json(ws, {"type": "error", "code": "too_many_attempts"})
                             continue
-                        if not secrets.compare_digest(_b(_norm_pw(passcode)), _b(_norm_pw(room.passcode))):
+                        want = _norm_pw(room.passcode) or room.passcode  # an invisible-only passcode compares raw (review L1)
+                        if not secrets.compare_digest(_b(_norm_pw(passcode) if _norm_pw(room.passcode) else passcode), _b(want)):
                             _LOGIN_FAILS[fkey].append(now)
                             await send_json(ws, {"type": "error", "code": "bad_passcode"})
                             continue

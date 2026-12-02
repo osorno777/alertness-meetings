@@ -44,7 +44,7 @@
       lbl_admission: "Ingreso de Invitados:", admit_direct: "Admitir Directo", admit_waiting: "Sala de Espera",
       btn_start_now: "Iniciar Reunión", btn_join_now: "Unirse", btn_enter_guest: "Unirse ahora",
       need_name: "Escribe tu nombre para entrar.", other_room: "¿Te dieron otro código de sala?",
-      cap_history: "Historial", cap_history_title: "Subtítulos de esta reunión", cap_history_empty: "Todavía no hay subtítulos.",
+      cap_history: "Historial", cap_history_title: "Subtítulos de esta reunión", cap_history_empty: "Todavía no hay subtítulos.", close: "Cerrar",
       lbl_bh_room: "Sala", bh_room_1: "Sala BH 1", bh_room_2: "Sala BH 2", bh_room_3: "Sala BH 3",
       wants_present: "Quiero compartir páginas del himnario (pedir permiso al anfitrión)",
       pres_photo: "📷 Fotografiar página", wants_present_badge: "pide presentar",
@@ -140,7 +140,7 @@
       lbl_admission: "Guest Admission:", admit_direct: "Admit Directly", admit_waiting: "Waiting Room",
       btn_start_now: "Start Meeting", btn_join_now: "Join", btn_enter_guest: "Join now",
       need_name: "Type your name to enter.", other_room: "Were you given another meeting code?",
-      cap_history: "History", cap_history_title: "Subtitles of this meeting", cap_history_empty: "No subtitles yet.",
+      cap_history: "History", cap_history_title: "Subtitles of this meeting", cap_history_empty: "No subtitles yet.", close: "Close",
       lbl_bh_room: "Room", bh_room_1: "BH Room 1", bh_room_2: "BH Room 2", bh_room_3: "BH Room 3",
       wants_present: "I want to share hymnal pages (ask the host for permission)",
       pres_photo: "📷 Photograph a page", wants_present_badge: "asks to present",
@@ -381,6 +381,7 @@
   function parseRoomCode(raw) {
     const v = (raw || "").trim();
     if (!v) return "";
+    if (/^rtmps?:|live-api|facebook\.com|youtube\.com|youtu\.be|ivoox/i.test(v)) return "";  // a stream address is not a room
     try {
       if (v.includes("http://") || v.includes("https://")) {
         const u = new URL(v);
@@ -1501,7 +1502,7 @@
     if (!overrideCfg || !overrideCfg._retry) state.waitTries = 0;  // a new attempt starts a fresh retry budget
 
     let code = parseRoomCode(overrideCfg?.code ?? $("inpRoomCode").value);
-    if (state.brand === "bh" && !overrideCfg?.code && $("selBhRoom")) code = $("selBhRoom").value;  // BH: the dropdown decides
+    if (!code && !overrideCfg?.code && state.brand === "bh" && $("selBhRoom")) code = $("selBhRoom").value;  // empty box on BH: the dropdown's room
     const title = (overrideCfg?.title ?? $("inpTitle").value).trim() || BRANDS[state.brand].defaultRoomTitle;
     const passcode = (overrideCfg?.passcode ?? $("inpPasscode").value).trim();
     const waitingRoom = overrideCfg?.waitingRoom ?? state.waitingRoomMode;
@@ -3445,6 +3446,7 @@
   }
   function capHistOpen() {
     $("capHistPanel").classList.remove("hidden");
+    $("btnCapHistClose").setAttribute("aria-label", tr("close") || "Close");
     capHistRender(false);
   }
 
@@ -4098,6 +4100,7 @@
 
   // ---- phone Back button during a meeting -----------------------------------------------------------------------
   function closeTopOverlay() {
+    if ($("capHistPanel") && !$("capHistPanel").classList.contains("hidden")) { $("capHistPanel").classList.add("hidden"); return true; }
     const modals = [...document.querySelectorAll("#callView ~ .modal:not(.hidden), .modal:not(.hidden)")];
     if (modals.length) { modals[modals.length - 1].classList.add("hidden"); return true; }
     const pops = [...document.querySelectorAll(".popover:not(.hidden)")];
@@ -4132,8 +4135,10 @@
     if (state.liveActive) stopLiveBroadcast();
     capStop();
     state.capLines = [];
-    state.capHist = [];
-    $("capHistPanel")?.classList.add("hidden");
+    if (!keepReconnect) {  // a connection blip keeps the meeting's subtitle history (review M3)
+      state.capHist = [];
+      $("capHistPanel")?.classList.add("hidden");
+    }
     state.modToken = null;
     state.capTicket = null;
     state.captions = { available: state.captions.available, active: false, langs: [] };
@@ -4314,7 +4319,11 @@
 
       if (t.dataset.vbg) { selectVirtualBg(t.dataset.vbg); return; }
       if (t.dataset.closeModal) { closeModal(t.dataset.closeModal); return; }
-      if (t.dataset.joinCode) { $("inpRoomCode").value = t.dataset.joinCode; startNewOrJoin(false); return; }
+      if (t.dataset.joinCode) {
+        $("inpRoomCode").value = t.dataset.joinCode;
+        if ($("selBhRoom") && BH_ROOMS.includes(t.dataset.joinCode)) $("selBhRoom").value = t.dataset.joinCode;
+        startNewOrJoin(false); return;
+      }
 
       if (t.dataset.rsvpAns) { rsvpAnswer(t.dataset.rsvpSid, t.dataset.rsvpAns); return; }
       if (t.dataset.rsvpList) { rsvpShowList(t.dataset.rsvpList); return; }
@@ -4836,7 +4845,6 @@
       $("inpRoomCode").value = initRoom;
       $("inviteInstallBar").classList.remove("hidden");
     }
-    syncBhRoom();  // an invitation to BH Room 2/3 preselects it in the dropdown
     if (window.location.hash === "#download") switchTab("download");
 
     applyBrand(initBrand, false);
