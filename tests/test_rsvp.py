@@ -138,8 +138,9 @@ async def run() -> None:
             assert await never(g, {"rsvp_list"}, 1.0)
             await j.send_json({"type": "rsvp_list_get"})
             m = await recv_until(j, {"rsvp_list"})
-            assert code == s["code"], (code, s["code"])
-            assert m["lists"] and m["lists"][0]["id"] == SID and len(m["lists"][0]["yes"]) >= 1, m
+            assert code == server.room_code_for(s["brand"], s["code"]), (code, s["code"])  # BH: reunion-bh
+            mine = [x for x in m["lists"] if x["id"] == SID]  # BH: every BH schedule's list is in reunion-bh
+            assert mine and len(mine[0]["yes"]) >= 1, m
             print(f"[PASS] in the meeting the host gets the list (room {code}), a guest asking gets nothing"); n += 1
             for w in (g, j):
                 await w.close()

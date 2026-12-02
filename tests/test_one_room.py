@@ -134,17 +134,18 @@ async def run() -> None:
                 async with guest.ws_connect(f"{wsb}/ws", headers=BH) as g2:
                     await g2.send_json({"type": "join", "room": "", "name": "Hermano", "sitePassword": GPW})
                     m = await g2.receive_json()
-                    assert m["room"]["code"] == "culto-adoracion", m
-            print("[PASS] the one live schedule room (culto-adoracion) is found from an empty box"); n += 1
+                    assert m["room"]["code"] == "reunion-bh", m  # John 2 Dec: one room in BH, whatever the box says
+            print("[PASS] a BH meeting started from the schedule is reunion-bh; an empty box finds it"); n += 1
 
             # review 5f51527 SF1: a lone PRIVATE room (passcode) is never revealed to an empty-box guest
             server.ROOMS.clear()
-            r4 = await (await john.post(f"{base}/api/rooms", json={"code": "privada", "passcode": "9876"}, headers=BH)).json()
+            # (AAI: since 2 Dec every BH meeting is reunion-bh, so a private room exists only on the other sites)
+            r4 = await (await john.post(f"{base}/api/rooms", json={"code": "privada", "passcode": "9876", "brand": "alertness"}, headers=BH)).json()
             async with john.ws_connect(f"{wsb}/ws", headers=BH) as j3:
-                await j3.send_json({"type": "join", "room": "privada", "name": "Pastor John", "hostToken": r4["hostToken"]})
+                await j3.send_json({"type": "join", "room": "privada", "brand": "alertness", "name": "Pastor John", "hostToken": r4["hostToken"]})
                 await recv_until(j3, "joined")
                 async with guest.ws_connect(f"{wsb}/ws", headers=BH) as g3:
-                    await g3.send_json({"type": "join", "room": "", "name": "X", "sitePassword": GPW})
+                    await g3.send_json({"type": "join", "room": "", "brand": "alertness", "name": "X"})
                     assert (await g3.receive_json()).get("code") == "room_not_found"
                 print("[PASS] a lone passcode room is not revealed to an empty-box guest"); n += 1
 

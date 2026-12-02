@@ -174,17 +174,17 @@ async def run() -> None:
             print("[PASS] B4 room full, per-address socket cap (429), 2 MB body cap (413)"); n += 1
 
             # S2: passcode brute force stops after 10 tries per address and room
-            rc3 = await (await host.post(f"{base}/api/rooms", json={"brand": "bh", "code": "privada-s2", "passcode": "4321"})).json()  # a private room: main rooms never take a passcode
+            rc3 = await (await host.post(f"{base}/api/rooms", json={"brand": "alertness", "code": "privada-s2", "passcode": "4321"})).json()  # a private room (AAI: every BH meeting is reunion-bh since 2 Dec)
             async with host.ws_connect(f"{wsb}/ws") as h3:
-                await h3.send_json({"type": "join", "room": rc3["room"]["code"], "brand": "bh", "name": "P", "hostToken": rc3["hostToken"]})
+                await h3.send_json({"type": "join", "room": rc3["room"]["code"], "brand": "alertness", "name": "P", "hostToken": rc3["hostToken"]})
                 await recv_until(h3, "joined")
                 async with anon.ws_connect(f"{wsb}/ws") as gb:
                     codes = []
                     for i in range(22):
-                        await gb.send_json({"type": "join", "room": rc3["room"]["code"], "brand": "bh", "name": "B", "passcode": f"{i:04d}"})
+                        await gb.send_json({"type": "join", "room": rc3["room"]["code"], "brand": "alertness", "name": "B", "passcode": f"{i:04d}"})
                         codes.append((await gb.receive_json())["code"])
                     assert codes[:20] == ["bad_passcode"] * 20 and codes[20:] == ["too_many_attempts"] * 2, codes
-                    await gb.send_json({"type": "join", "room": rc3["room"]["code"], "brand": "bh", "name": "B", "passcode": "4321"})
+                    await gb.send_json({"type": "join", "room": rc3["room"]["code"], "brand": "alertness", "name": "B", "passcode": "4321"})
                     assert (await gb.receive_json())["code"] == "too_many_attempts"
             print("[PASS] S2 passcode guessing locked after 20 tries per address+room (even the right code waits)"); n += 1
 

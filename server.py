@@ -1673,6 +1673,20 @@ def clean_code(raw: str) -> str:
     return "".join(c for c in (raw or "").strip().lower() if c.isalnum() or c in "-_")[:48]
 
 
+_STREAM_ADDR = re.compile(r"rtmps?:|live-api|facebook\.com|youtube\.com|youtu\.be|ivoox", re.I)
+
+
+def room_code_for(brand: str, raw) -> str:
+    """The room a host starts or a guest joins (John 2 Dec 2026: 'We only need one room in BH'). Every BH meeting is
+    reunion-bh whatever the box says; elsewhere a pasted stream address (Facebook/YouTube RTMP, iVoox) is ignored, so
+    the empty-box rules pick the site's main room. '' = empty box."""
+    raw = str(raw or "")
+    code = "" if _STREAM_ADDR.search(raw) else clean_code(raw)
+    if code in MAIN_ROOMS.values():
+        return code  # a site's own main room, typed on purpose (John switches AAI | AB | BH)
+    return MAIN_ROOMS["bh"] if brand == "bh" else code
+
+
 # --- Persistent DB (Scheduled/Recurring Meetings + Recordings) ---------------
 
 DEFAULT_SCHEDULES = [
@@ -2735,7 +2749,7 @@ async def handle_create_room(request: web.Request) -> web.Response:
     title = str(data.get("title") or "").strip()[:80] or default_title
     # Empty box = the site's main room, so every host and guest lands in the SAME room (29 Nov test: two hosts got
     # two random rooms and nobody else could find either).
-    code = clean_code(str(data.get("code") or "")) or main_room(brand)
+    code = room_code_for(brand, data.get("code")) or main_room(brand)
     brand = _main_room_brand(code) or brand  # reunion-bh is always BH (its entry password BH2027 always applies)
     if code in ROOMS and (ROOMS[code].peers or ROOMS[code].waiting):  # never orphan guests sitting in the waiting room
         return web.json_response({"room": ROOMS[code].summary(), "hostToken": ROOMS[code].host_token, "existing": True})
@@ -3424,7 +3438,8 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 continue  # one room per socket
 
             if mtype == "join":
-                code = clean_code(str(data.get("room") or "")) or room_for_empty_box(brand_or_site(data.get("brand"), request))
+                code = room_code_for(brand_or_site(data.get("brand"), request), data.get("room")) \
+                    or room_for_empty_box(brand_or_site(data.get("brand"), request))
                 brand = brand_or_site(data.get("brand"), request)
                 name = str(data.get("name") or "").strip()[:50] or ("Invitado" if brand == "bh" else "Guest")
                 passcode = str(data.get("passcode") or "").strip()
@@ -3650,7 +3665,8 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                 if current_room.is_moderator(peer_id):
                     try:  # an unreadable rsvp.json must never drop the host's connection (re-check 35d1e8f)
                         lists = [rsvp_report(x, next_occurrence(x)) for x in load_db()["schedules"]
-                                 if x.get("code") == current_room.code and x.get("brand") == current_room.brand]
+                                 if room_code_for(x.get("brand"), x.get("code")) == current_room.code  # BH: all in reunion-bh
+                                 and x.get("brand") == current_room.brand]
                     except Exception:
                         lists = []
                     await send_json(ws, {"type": "rsvp_list", "lists": lists})
