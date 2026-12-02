@@ -44,6 +44,8 @@
       lbl_admission: "Ingreso de Invitados:", admit_direct: "Admitir Directo", admit_waiting: "Sala de Espera",
       btn_start_now: "Iniciar Reunión", btn_join_now: "Unirse", btn_enter_guest: "Unirse ahora",
       need_name: "Escribe tu nombre para entrar.", other_room: "¿Te dieron otro código de sala?",
+      cap_history: "Historial", cap_history_title: "Subtítulos de esta reunión", cap_history_empty: "Todavía no hay subtítulos.",
+      lbl_bh_room: "Sala", bh_room_1: "Sala BH 1", bh_room_2: "Sala BH 2", bh_room_3: "Sala BH 3",
       wants_present: "Quiero compartir páginas del himnario (pedir permiso al anfitrión)",
       pres_photo: "📷 Fotografiar página", wants_present_badge: "pide presentar",
       upcoming_fixed: "Horarios Fijos y Programados", btn_add_sched: "+ Programar",
@@ -138,6 +140,8 @@
       lbl_admission: "Guest Admission:", admit_direct: "Admit Directly", admit_waiting: "Waiting Room",
       btn_start_now: "Start Meeting", btn_join_now: "Join", btn_enter_guest: "Join now",
       need_name: "Type your name to enter.", other_room: "Were you given another meeting code?",
+      cap_history: "History", cap_history_title: "Subtitles of this meeting", cap_history_empty: "No subtitles yet.",
+      lbl_bh_room: "Room", bh_room_1: "BH Room 1", bh_room_2: "BH Room 2", bh_room_3: "BH Room 3",
       wants_present: "I want to share hymnal pages (ask the host for permission)",
       pres_photo: "📷 Photograph a page", wants_present_badge: "asks to present",
       upcoming_fixed: "Upcoming & Fixed Schedule", btn_add_sched: "+ Schedule",
@@ -293,6 +297,7 @@
     capSpeak: "",          // native language ("" = detect)
     capAlso: [],           // other languages I may speak (John 30 Nov)
     capLines: [],
+    capHist: [],
     reconnect: { on: false, tries: 0, asHost: false },  // John 1 Dec: auto-reconnect after a dropped connection
     capStat: new Map(),    // hosts only: every participant's subtitle settings (John 1 Dec)
     capLive: new Map(),    // hosts only: last transcribed phrase per speaker {at, status, missing}
@@ -387,6 +392,21 @@
 
   // ==================== BRANDING & NAVIGATION ====================
 
+  // John 2 Dec 2026: BH has three fixed rooms (dropdown). The room box stays the single source of the code:
+  // on BH it always holds one of the three; leaving BH clears a BH room from it.
+  const BH_ROOMS = ["reunion-bh", "reunion-bh-2", "reunion-bh-3"];
+  function syncBhRoom() {
+    const box = $("inpRoomCode"), sel = $("selBhRoom");
+    if (!box || !sel) return;
+    const cur = parseRoomCode(box.value);
+    if (state.brand === "bh") {
+      const code = BH_ROOMS.includes(cur) ? cur : "reunion-bh";
+      box.value = code; sel.value = code;
+    } else if (BH_ROOMS.includes(cur)) {
+      box.value = "";
+    }
+  }
+
   function applyBrand(brandId, pushUrl = true) {
     state.brand = BRANDS[brandId] ? brandId : (state.siteBrand || "alertness");
     const b = BRANDS[state.brand];
@@ -412,6 +432,7 @@
     $("appleIconLink").href = b.icon;
     document.querySelector('meta[name="theme-color"]').content = b.theme;
 
+    syncBhRoom();
     $("btnBrandBH").classList.toggle("active", b.id === "bh");
     $("btnBrandAlert").classList.toggle("active", b.id === "alertness");
     $("btnBrandAB").classList.toggle("active", b.id === "ab");
@@ -1480,6 +1501,7 @@
     if (!overrideCfg || !overrideCfg._retry) state.waitTries = 0;  // a new attempt starts a fresh retry budget
 
     let code = parseRoomCode(overrideCfg?.code ?? $("inpRoomCode").value);
+    if (state.brand === "bh" && !overrideCfg?.code && $("selBhRoom")) code = $("selBhRoom").value;  // BH: the dropdown decides
     const title = (overrideCfg?.title ?? $("inpTitle").value).trim() || BRANDS[state.brand].defaultRoomTitle;
     const passcode = (overrideCfg?.passcode ?? $("inpPasscode").value).trim();
     const waitingRoom = overrideCfg?.waitingRoom ?? state.waitingRoomMode;
@@ -3387,20 +3409,43 @@
     const txt = trd || msg.text;
     const tag = (!trd && !same && msg.lang) ? msg.lang.toUpperCase() : "";
     const ms = isModerator() && msg.ms ? (msg.ms / 1000).toFixed(1) + " s" : "";
-    state.capLines.push({ name: msg.name || "", text: txt, tag, ms, at: Date.now() });
+    // John 2 Dec: long enough to read (grows with the length of the line), and every line kept for scrolling back
+    const keep = Math.min(20000, Math.max(6000, 4500 + 55 * String(txt || "").length));
+    const line = { name: msg.name || "", text: txt, tag, ms, at: Date.now(), until: Date.now() + keep };
+    state.capLines.push(line);
     state.capLines = state.capLines.slice(-2);
+    state.capHist = (state.capHist || []).concat([line]).slice(-400);
     capRender();
-    setTimeout(capRender, 9500);
+    capHistRender(true);
+    setTimeout(capRender, keep + 300);
   }
 
   function capRender() {
     const bar = $("captionBar");
     if (!bar) return;
     const now = Date.now();
-    state.capLines = state.capLines.filter((l) => now - l.at < 9000);
+    state.capLines = state.capLines.filter((l) => now < (l.until || l.at + 9000));
     bar.innerHTML = state.capLines.map((l) =>
-      `<div class="caption-line" dir="auto"><b>${escapeHtml(l.name)}:</b>${escapeHtml(l.text)}${l.tag ? `<small>(${escapeHtml(l.tag)})</small>` : ""}${l.ms ? `<small class="cap-ms">⏱ ${escapeHtml(l.ms)}</small>` : ""}</div>`).join("");
-    bar.classList.toggle("hidden", !state.capLines.length);
+      `<div class="caption-line" dir="auto"><b>${escapeHtml(l.name)}:</b>${escapeHtml(l.text)}${l.tag ? `<small>(${escapeHtml(l.tag)})</small>` : ""}${l.ms ? `<small class="cap-ms">⏱ ${escapeHtml(l.ms)}</small>` : ""}</div>`).join("")
+      + ((state.capHist || []).length ? `<button type="button" class="cap-hist-btn" id="btnCapHist">📜 ${escapeHtml(tr("cap_history") || "History")}</button>` : "");
+    bar.classList.toggle("hidden", !state.capLines.length && !(state.capHist || []).length);
+  }
+
+  // Subtitle history (John 2 Dec): the whole meeting's subtitles, scrollable; follows new lines unless scrolled up.
+  function capHistRender(fromNewLine) {
+    const box = $("capHistList");
+    if (!box || $("capHistPanel").classList.contains("hidden")) return;
+    const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    box.innerHTML = (state.capHist || []).map((l) => {
+      const t = new Date(l.at);
+      const hhmm = String(t.getHours()).padStart(2, "0") + ":" + String(t.getMinutes()).padStart(2, "0");
+      return `<div class="cap-hist-line" dir="auto"><small>${hhmm}</small> <b>${escapeHtml(l.name)}:</b> ${escapeHtml(l.text)}${l.tag ? ` <small>(${escapeHtml(l.tag)})</small>` : ""}</div>`;
+    }).join("") || `<p class="muted">${escapeHtml(tr("cap_history_empty") || "No subtitles yet.")}</p>`;
+    if (!fromNewLine || atEnd) box.scrollTop = box.scrollHeight;
+  }
+  function capHistOpen() {
+    $("capHistPanel").classList.remove("hidden");
+    capHistRender(false);
   }
 
   function capMicTrack() {
@@ -4087,6 +4132,8 @@
     if (state.liveActive) stopLiveBroadcast();
     capStop();
     state.capLines = [];
+    state.capHist = [];
+    $("capHistPanel")?.classList.add("hidden");
     state.modToken = null;
     state.capTicket = null;
     state.captions = { available: state.captions.available, active: false, langs: [] };
@@ -4220,6 +4267,11 @@
       e.preventDefault();
       document.querySelectorAll(".guest-advanced").forEach((el) => el.classList.toggle("shown-for-guest"));
     });
+    $("captionBar")?.addEventListener("click", (e) => {
+      if (e.target.closest("#btnCapHist") || e.target.closest(".caption-line")) capHistOpen();
+    });
+    $("btnCapHistClose")?.addEventListener("click", () => $("capHistPanel").classList.add("hidden"));
+    $("selBhRoom")?.addEventListener("change", (e) => { $("inpRoomCode").value = e.target.value; updateDownloadLinks(); });
     $("lnkOtherRoom")?.addEventListener("click", (e) => {
       e.preventDefault();
       $("fldRoomCode").classList.add("shown-for-guest");
@@ -4784,6 +4836,7 @@
       $("inpRoomCode").value = initRoom;
       $("inviteInstallBar").classList.remove("hidden");
     }
+    syncBhRoom();  // an invitation to BH Room 2/3 preselects it in the dropdown
     if (window.location.hash === "#download") switchTab("download");
 
     applyBrand(initBrand, false);

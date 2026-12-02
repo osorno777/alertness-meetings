@@ -453,6 +453,9 @@ def ensure_self_signed_cert(lan_ip: str) -> tuple[Path, Path] | None:
 
 
 MAIN_ROOMS = {"bh": "reunion-bh", "alertness": "reunion-aai", "ab": "reunion-ab"}  # empty room box -> this room
+# John 2 Dec 2026: BH has three fixed rooms, picked from a dropdown (BH Room 1 = reunion-bh, the default).
+BH_ROOMS = ("reunion-bh", "reunion-bh-2", "reunion-bh-3")
+FIXED_ROOMS = frozenset(MAIN_ROOMS.values()) | frozenset(BH_ROOMS)  # never a passcode; brand fixed by the code
 
 
 # --- TURN relay (Cloudflare Realtime) for phones / strict networks ----------------------------------------------
@@ -1640,6 +1643,8 @@ def main_room(brand: str) -> str:
 
 
 def _main_room_brand(code: str) -> str:
+    if code in BH_ROOMS:
+        return "bh"
     return next((b for b, c in MAIN_ROOMS.items() if c == code), "")
 
 
@@ -1659,7 +1664,7 @@ def room_for_empty_box(brand: str) -> str:
     # Bob (30 Nov) opened another site while John's reunion-aai was the only meeting: nothing of this site is running,
     # so ONE open meeting anywhere is the one he wants (its own entry password and waiting room still apply)
     anywhere = [r.code for r in ROOMS.values() if r.host_id and r.host_id in r.peers and not r.passcode and not r.locked
-                and (r.waiting_room or r.code in MAIN_ROOMS.values())]
+                and (r.waiting_room or r.code in FIXED_ROOMS)]
     return anywhere[0] if len(anywhere) == 1 else main
 
 
@@ -1682,8 +1687,8 @@ def room_code_for(brand: str, raw) -> str:
     the empty-box rules pick the site's main room. '' = empty box."""
     raw = str(raw or "")
     code = "" if _STREAM_ADDR.search(raw) else clean_code(raw)
-    if code in MAIN_ROOMS.values():
-        return code  # a site's own main room, typed on purpose (John switches AAI | AB | BH)
+    if code in FIXED_ROOMS:
+        return code  # a site's main room or BH Room 2/3, chosen on purpose (John switches AAI | AB | BH)
     return MAIN_ROOMS["bh"] if brand == "bh" else code
 
 
@@ -2759,7 +2764,7 @@ async def handle_create_room(request: web.Request) -> web.Response:
         brand=brand,
         # the site's main room never has a passcode: the entry password (BH2027) is the only key (29 Nov 22:5x: a
         # browser auto-filled the passcode box and nobody could enter)
-        passcode="" if code in MAIN_ROOMS.values() else str(data.get("passcode") or "").strip()[:32],
+        passcode="" if code in FIXED_ROOMS else str(data.get("passcode") or "").strip()[:32],
         waiting_room=bool(data.get("waitingRoom", True)),
     )
     old = ROOMS.get(code)
@@ -3457,7 +3462,7 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
                         code=code,
                         title=title or {"bh": "Reunión Bautistas Históricos", "ab": "Alertness Books Meeting"}.get(brand, "Avance de Asesoría"),
                         brand=brand,
-                        passcode="" if code in MAIN_ROOMS.values() else passcode[:32],
+                        passcode="" if code in FIXED_ROOMS else passcode[:32],
                         waiting_room=bool(data.get("waitingRoom", True)),
                     )
                     ROOMS[code] = room
