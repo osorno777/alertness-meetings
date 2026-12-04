@@ -553,6 +553,49 @@ def glossary_cards_from_html(raw: bytes) -> list[dict[str, Any]]:
     return cards
 
 
+def greek_cards_from_json(raw: bytes) -> list[dict[str, Any]]:
+    """Greek/Hebrew glossary JSON: list of word objects or {"items"|"words"|"cards": [...]}.
+    Accepts either our native library schema (orig/translit/meaning/ref/heading/note/script) or glossary aliases
+    (word/term, gloss/translation, lang)."""
+    if len(raw) > VP_MAX_JSON:
+        raise ValueError("griego_json_too_large")
+    data = json.loads(raw.decode("utf-8-sig", "replace"))
+    if isinstance(data, dict):
+        seq = data.get("items") or data.get("words") or data.get("cards") or []
+    elif isinstance(data, list):
+        seq = data
+    else:
+        return []
+    if not isinstance(seq, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for entry in seq[:LIB_MAX_ITEMS]:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("kind") and entry.get("kind") != "greek":
+            continue
+        orig = _s(entry.get("orig") or entry.get("word") or entry.get("term"), 600)
+        meaning = _s(entry.get("meaning") or entry.get("gloss") or entry.get("translation"), 1500)
+        title = _s(entry.get("title") or orig or meaning, 140)
+        lang = _s(entry.get("script") or entry.get("lang") or "", 20).lower()
+        script = "he" if lang in ("he", "heb", "hebrew", "hebreo") else ("grc" if lang in ("grc", "el", "greek", "griego") else "")
+        it = clean_item({
+            "kind": "greek",
+            "title": title,
+            "orig": orig,
+            "translit": _s(entry.get("translit") or entry.get("transliteration"), 300),
+            "meaning": meaning,
+            "heading": _s(entry.get("heading"), 140),
+            "note": _s(entry.get("note"), 1500),
+            "ref": _s(entry.get("ref") or entry.get("verse"), 60),
+            "script": script,
+            "tags": entry.get("tags") if isinstance(entry.get("tags"), list) else [],
+        })
+        if it:
+            out.append(it)
+    return out
+
+
 # Unrolled string loop (linear even on '"\\"\\"...' floods; an unterminated string runs to the end), keys only at a
 # word start (review: the old pattern went quadratic on escaped-quote floods and retried \w from every letter).
 _VP_TOKEN = re.compile(r'"[^"\\]*(?:\\[\s\S][^"\\]*)*"?|(?<!\w)([A-Za-z_]\w{0,40})(\s*:)')

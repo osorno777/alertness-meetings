@@ -308,8 +308,11 @@
     compCanvas: null,
     compCtx: null,
     compRaf: null,
+    compPump: null,
+    compAudioMixer: null,
     compAudioCtx: null,
     compAudioDest: null,
+    compVideoStream: null,
     // Schedules & PWA
     schedules: [],
     deferredInstallPrompt: null,
@@ -2119,6 +2122,7 @@
         state.streams.set(remoteId, ms);
       }
       if (!ms.getTrackById(e.track.id)) ms.addTrack(e.track);
+      if (e.track.kind === "audio") syncCompositeAudio();
       const vid = document.querySelector(`.video-tile[data-peer="${remoteId}"] video`);
       if (vid && vid.srcObject !== ms) vid.srcObject = ms;
     };
@@ -2163,6 +2167,7 @@
     if (pc) { try { pc.close(); } catch (_) {} state.pcs.delete(remoteId); }
     state.streams.delete(remoteId);
     state.screenSenders.delete(remoteId);
+    syncCompositeAudio();
   }
 
   async function renegotiateAll() {
@@ -3139,6 +3144,39 @@
 
   // ==================== COMPOSITE VIDEO+AUDIO STREAM (FOR RECORDING & LIVE STREAMING) ====================
 
+  function collectBroadcastAudioStreams() {
+    const out = [];
+    if (state.localStream) out.push(state.localStream);
+    for (const rs of state.streams.values()) out.push(rs);
+    for (const ss of state.remoteScreenStreams.values()) out.push(ss);
+    if (window.HymnSynth && window.HymnSynth.getStream()) out.push(window.HymnSynth.getStream());
+    return out;
+  }
+
+  function syncCompositeAudio() {
+    if (!state.compAudioMixer || state.compAudioMixer.isClosed()) return;
+    state.compAudioMixer.syncStreams(collectBroadcastAudioStreams());
+  }
+
+  function maybeTeardownCompositeBroadcast() {
+    if (state.recActive || state.liveActive) return;
+    if (state.compPump) {
+      state.compPump.stop();
+      state.compPump = null;
+    }
+    state.compRaf = null;
+    if (state.compAudioMixer) {
+      state.compAudioMixer.close();
+      state.compAudioMixer = null;
+    }
+    state.compAudioCtx = null;
+    state.compAudioDest = null;
+    if (state.compVideoStream) {
+      try { state.compVideoStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
+      state.compVideoStream = null;
+    }
+  }
+
   function buildCompositeBroadcastStream() {
     if (!state.compCanvas) {
       state.compCanvas = document.createElement("canvas");
@@ -3148,85 +3186,55 @@
     }
     const canvas = state.compCanvas;
     const ctx = state.compCtx;
+    const BC = window.BroadcastComp;
 
-    if (!state.compRaf) {
-      const draw = () => {
-        ctx.fillStyle = "#0d0d0f";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        const scrVid = $("screenShareVideo");
-        const scrStageVisible = !$("screenShareStage").classList.contains("hidden") && scrVid && scrVid.readyState >= 2 && scrVid.videoWidth > 0;
-        const wbOpen = window.WhiteboardEngine.isOpen() && !$("whiteboardStage").classList.contains("hidden");
-        const vids = [...document.querySelectorAll("#callView .video-tile video")].filter((v) => v.readyState >= 2 && v.videoWidth > 0);
-        // Match Zoom BH.png broadcast layout: centered top strip of up to 4 active speakers + huge slide/whiteboard below
-        if (scrStageVisible || (wbOpen && window.WhiteboardEngine.getCanvas())) {
-          const topH = vids.length ? 132 : 0;
-          if (vids.length) {
-            const show = vids.slice(0, 4);
-            const tw = 216, th = 120, gap = 8;
-            const totalW = show.length * tw + (show.length - 1) * gap;
-            let sx = Math.max(8, (canvas.width - totalW) / 2);
-            for (const v of show) {
-              ctx.drawImage(v, sx, 6, tw, th);
-              sx += tw + gap;
-            }
-          }
-          const mainY = topH;
-          const mainH = canvas.height - mainY;
-          if (scrStageVisible) {
-            // Preserve aspect ratio centered on pure black
-            const vr = scrVid.videoWidth / Math.max(1, scrVid.videoHeight);
-            const cr = canvas.width / mainH;
-            let dw = canvas.width, dh = mainH, dx = 0, dy = mainY;
-            if (vr > cr) { dh = canvas.width / vr; dy = mainY + (mainH - dh) / 2; }
-            else { dw = mainH * vr; dx = (canvas.width - dw) / 2; }
-            ctx.drawImage(scrVid, dx, dy, dw, dh);
-            const ov = window.WhiteboardEngine.getOverlayCanvas();
-            if (window.WhiteboardEngine.isOverlayActive() && ov) ctx.drawImage(ov, dx, dy, dw, dh);
-          } else {
-            ctx.drawImage(window.WhiteboardEngine.getCanvas(), 0, mainY, canvas.width, mainH);
-          }
-        } else if (vids.length === 0) {
-          ctx.fillStyle = "#f3f6fb";
-          ctx.font = "bold 38px Segoe UI, sans-serif";
-          ctx.textAlign = "center";
-          ctx.fillText(state.room ? state.room.title : BRANDS[state.brand].title, canvas.width / 2, canvas.height / 2);
-        } else {
-          const cols = Math.ceil(Math.sqrt(vids.length));
-          const rows = Math.ceil(vids.length / cols);
-          const cw = canvas.width / cols;
-          const ch = canvas.height / rows;
-          vids.forEach((v, idx) => {
-            const c = idx % cols, r = Math.floor(idx / cols);
-            ctx.drawImage(v, c * cw + 4, r * ch + 4, cw - 8, ch - 8);
-          });
-        }
-        if (state.recActive || state.liveActive) state.compRaf = requestAnimationFrame(draw);
-        else state.compRaf = null;
-      };
-      state.compRaf = requestAnimationFrame(draw);
+    const drawCurrentFrame = () => {
+      const scrVid = $("screenShareVideo");
+      const scrStageVisible = !$("screenShareStage").classList.contains("hidden") && scrVid && scrVid.readyState >= 2 && scrVid.videoWidth > 0;
+      const wbOpen = window.WhiteboardEngine.isOpen() && !$("whiteboardStage").classList.contains("hidden");
+      const vids = [...document.querySelectorAll("#callView .video-tile video")].filter((v) => v.readyState >= 2 && v.videoWidth > 0);
+      BC.drawCompositeFrame(ctx, canvas, {
+        vids,
+        scrVid,
+        scrStageVisible,
+        wbOpen,
+        wbCanvas: wbOpen ? window.WhiteboardEngine.getCanvas() : null,
+        wbOverlayActive: window.WhiteboardEngine.isOverlayActive(),
+        wbOverlayCanvas: window.WhiteboardEngine.getOverlayCanvas(),
+        activeSlide: state.activeSlide,
+        slideImgEl: $("activeSlideImg"),
+        textOverlay: state.textOverlay,
+        fallbackTitle: state.room ? state.room.title : BRANDS[state.brand].title,
+      });
+    };
+
+    if (!state.compPump) {
+      state.compPump = BC.createBroadcastPump({
+        isActive: () => Boolean(state.recActive || state.liveActive),
+        drawFrame: drawCurrentFrame,
+        onAudioSync: syncCompositeAudio,
+        intervalMs: 40,
+        minDrawGapMs: 25,
+      });
     }
+    state.compPump.ensureStarted();
 
-    const out = canvas.captureStream(25);
-    // Mix local + remote audio tracks using Web Audio API
+    if (!state.compVideoStream) {
+      state.compVideoStream = canvas.captureStream(25);
+    }
+    const out = new MediaStream(state.compVideoStream.getVideoTracks());
+
+    // Single shared Web Audio mixer (reused when Local/iVoox + YouTube Live run together; dynamically mixes late joiners)
     try {
-      const actx = new (window.AudioContext || window.webkitAudioContext)();
-      const dest = actx.createMediaStreamDestination();
-      const mix = (ms) => {
-        if (ms && ms.getAudioTracks().length) {
-          try { actx.createMediaStreamSource(new MediaStream([ms.getAudioTracks()[0]])).connect(dest); } catch (_) {}
-        }
-      };
-      mix(state.localStream);
-      for (const rs of state.streams.values()) mix(rs);
-      if (window.HymnSynth && window.HymnSynth.getStream()) mix(window.HymnSynth.getStream());
-      // Add subtle silent oscillator so audio track is always alive for ffmpeg AAC/MP3
-      const osc = actx.createOscillator();
-      const gain = actx.createGain();
-      gain.gain.value = 0.00001;
-      osc.connect(gain).connect(dest);
-      osc.start();
-      dest.stream.getAudioTracks().forEach((t) => out.addTrack(t));
-      state.compAudioCtx = actx;
+      if (!state.compAudioMixer || state.compAudioMixer.isClosed()) {
+        state.compAudioMixer = BC.createAudioMixer();
+        state.compAudioCtx = state.compAudioMixer ? state.compAudioMixer.actx : null;
+        state.compAudioDest = state.compAudioMixer ? state.compAudioMixer.dest : null;
+      }
+      if (state.compAudioMixer) {
+        syncCompositeAudio();
+        state.compAudioMixer.getStream().getAudioTracks().forEach((t) => out.addTrack(t));
+      }
     } catch (_) {}
     return out;
   }
@@ -3282,6 +3290,7 @@
     if (state.recorder && state.recorder.state !== "inactive") state.recorder.stop();
     sendWs({ type: "rec_status", active: false, destinations: state.recDestLabels });
     state.recDestLabels = [];
+    maybeTeardownCompositeBroadcast();
     updateCallLabels();
   }
 
@@ -3779,6 +3788,7 @@
       try { state.liveWs.send(JSON.stringify({ type: "stop" })); state.liveWs.close(); } catch (_) {}
     }
     state.liveWs = null;
+    maybeTeardownCompositeBroadcast();
     updateCallLabels();
   }
 
@@ -3887,6 +3897,7 @@
         tuneId: a.tuneId, notes: a.notes, bpm: a.bpm, instrument: a.instrument,
         onEnd: () => { bar.classList.add("hidden"); },
       });
+      syncCompositeAudio();
     }
   }
 

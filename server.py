@@ -1312,6 +1312,21 @@ async def PJ_passage(ref: dict[str, Any], ver: str, alt: dict[int, str]) -> list
     return await asyncio.wait_for(PROY_BIBLE.passage(ref, ver, alt), 25)
 
 
+async def handle_proy_griego_json(request: web.Request) -> web.Response:
+    """Public read-only Greek/Hebrew glossary cards JSON for the current site brand (/proyector/griego.json)."""
+    brand = brand_or_site(request.query.get("brand"), request)
+    public_keys = ("id", "kind", "title", "orig", "translit", "meaning", "heading", "note", "ref", "script", "tags")
+    cards = [
+        {k: it[k] for k in public_keys if k in it}
+        for it in PROY_LIB.items(brand)
+        if it.get("kind") == "greek"
+    ]
+    return web.json_response(
+        {"brand": brand, "count": len(cards), "items": cards},
+        headers={"Cache-Control": "public, max-age=60"},
+    )
+
+
 async def handle_proy_library(request: web.Request) -> web.Response:
     a = _proy_auth(request)
     if not a:
@@ -1395,7 +1410,7 @@ async def handle_proy_import(request: web.Request) -> web.Response:
                 if not cards:
                     failed.append(name)
                 continue
-            if low.endswith((".vpc", ".json")):  # VideoPsalm songbook; a locked one is named, never opened
+            if low.endswith((".vpc", ".json")):  # VideoPsalm songbook or Greek/Hebrew glossary JSON
                 try:
                     vp = await asyncio.wait_for(asyncio.to_thread(PJ.items_from_videopsalm, raw), 10)
                 except ValueError as e:
@@ -1403,9 +1418,15 @@ async def handle_proy_import(request: web.Request) -> web.Response:
                         raise
                     failed.append(f"{name} (locked by VideoPsalm / bloqueado por VideoPsalm)")
                     continue
-                songs.extend(vp)
-                if not vp:
-                    failed.append(name)
+                if vp:
+                    songs.extend(vp)
+                    continue
+                if low.endswith(".json"):
+                    gcards = await asyncio.wait_for(asyncio.to_thread(PJ.greek_cards_from_json, raw), 10)
+                    if gcards:
+                        songs.extend(gcards)
+                        continue
+                failed.append(name)
                 continue
             if low.endswith(".txt"):
                 text = raw.decode("utf-8-sig", "replace")
@@ -4326,6 +4347,7 @@ def create_app() -> web.Application:
     app.router.add_get("/room/{code}", handle_room_redirect)
     app.router.add_get("/download/{platform}", handle_download_client)
     app.router.add_get("/feed/ivoox.xml", handle_ivoox_rss)
+    app.router.add_get("/proyector/griego.json", handle_proy_griego_json)
     app.router.add_get("/api/health", handle_health)
     app.router.add_get("/api/auth/status", handle_auth_status)
     app.router.add_post("/api/auth/login", handle_auth_login)
